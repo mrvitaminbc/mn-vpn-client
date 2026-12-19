@@ -76,7 +76,10 @@ fun AccountsScreen(
     }
 
     LaunchedEffect(signInState.id, signInState.step, signInState.message) {
-        if (!showSignInDialog && signInState.step == "error" && signInState.message.isNotEmpty()) {
+        if (!showSignInDialog && signInState.step in setOf("email_code", "totp", "unblock", "email_link")) {
+            prefillEmail = signInState.email
+            showSignInDialog = true
+        } else if (!showSignInDialog && signInState.step == "error" && signInState.message.isNotEmpty()) {
             pendingToast = signInState.message
         }
     }

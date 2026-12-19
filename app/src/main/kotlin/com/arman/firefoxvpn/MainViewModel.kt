@@ -312,8 +312,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             email = res.email,
                             step = res.method,
-                            message = "Verification required (${res.method})",
+                            message = "",
+                            errorCode = "",
                         )
+                    }
+                    if (res.method == "email_link") {
+                        startEmailLinkPolling(res.email, res.sessionToken)
                     }
                 }
                 is FxaLoginResult.NeedsUnblock -> {

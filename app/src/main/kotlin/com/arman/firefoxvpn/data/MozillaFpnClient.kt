@@ -90,15 +90,20 @@ object MozillaFpnClient {
             if (resp.code in 200..299) {
                 val obj = JSONObject(resp.body)
                 val sessionToken = obj.optString("sessionToken")
-                val verified = obj.optBoolean("verified", true)
+                val verified = obj.optBoolean("verified", false)
+                val sessionVerified = if (obj.has("sessionVerified")) {
+                    obj.optBoolean("sessionVerified", false)
+                } else {
+                    verified
+                }
                 val verMethod = obj.optString("verificationMethod", "")
-                if (!verified) {
-                    val mapped = when (verMethod) {
-                        "totp-2fa" -> "totp"
-                        "email", "email-otp", "email-2fa" -> "email_code"
-                        else -> "email_link"
+                if (!verified || !sessionVerified || verMethod.isNotEmpty()) {
+                    return when (verMethod) {
+                        "totp-2fa" -> FxaLoginResult.NeedsVerification(cleanEmail, sessionToken, "totp")
+                        "email-otp", "email-2fa" -> FxaLoginResult.NeedsVerification(cleanEmail, sessionToken, "email_code")
+                        "email-link" -> FxaLoginResult.NeedsVerification(cleanEmail, sessionToken, "email_link")
+                        else -> sendSessionConfirmationCode(cleanEmail, sessionToken, settings)
                     }
-                    return FxaLoginResult.NeedsVerification(cleanEmail, sessionToken, mapped)
                 }
                 return completeWithSessionToken(cleanEmail, sessionToken, settings)
             } else {
@@ -123,7 +128,8 @@ object MozillaFpnClient {
         code: String,
         settings: CoreSettings,
     ): FxaLoginResult = runCatching {
-        val body = JSONObject().apply { put("code", code.trim()) }
+        val cleanCode = code.trim()
+        val body = JSONObject().apply { put("code", cleanCode) }
         val resp = postJsonWithHawk(
             "$FXA_API/session/verify_code",
             body.toString(),
@@ -132,12 +138,30 @@ object MozillaFpnClient {
             settings = settings,
         )
         if (resp.code in 200..299) {
-            completeWithSessionToken(email, sessionToken, settings)
-        } else {
-            val msg = runCatching { JSONObject(resp.body).optString("message") }.getOrNull()
-                ?.ifEmpty { null } ?: "Invalid verification code"
-            FxaLoginResult.Error(msg, FailureCode.SIGN_IN)
+            return completeWithSessionToken(email, sessionToken, settings)
         }
+
+        val profileResp = getWithHawk(
+            "$FXA_API/account/profile",
+            sessionTokenHex = sessionToken,
+            hawkContext = "sessionToken",
+            settings = settings,
+        )
+        val uid = runCatching { JSONObject(profileResp.body).optString("uid") }.getOrDefault("")
+        if (uid.isNotEmpty()) {
+            val recBody = JSONObject().apply {
+                put("uid", uid)
+                put("code", cleanCode)
+            }
+            val recResp = postJson("$FXA_API/recovery_email/verify_code", recBody.toString(), settings = settings)
+            if (recResp.code in 200..299) {
+                return completeWithSessionToken(email, sessionToken, settings)
+            }
+        }
+
+        val msg = runCatching { JSONObject(resp.body).optString("message") }.getOrNull()
+            ?.ifEmpty { null } ?: "Invalid verification code"
+        FxaLoginResult.Error(msg, FailureCode.SIGN_IN)
     }.getOrElse { e ->
         FxaLoginResult.Error(e.message ?: "Verification error", FailureCode.UNREACHABLE)
     }
@@ -183,8 +207,69 @@ object MozillaFpnClient {
             settings = settings,
         )
         if (resp.code !in 200..299) return null
-        val verified = runCatching { JSONObject(resp.body).optBoolean("verified", false) }.getOrDefault(false)
+        val verified = runCatching {
+            val obj = JSONObject(resp.body)
+            obj.optBoolean("verified", false) ||
+                (obj.optBoolean("sessionVerified", false) && obj.optBoolean("emailVerified", true))
+        }.getOrDefault(false)
         return if (verified) completeWithSessionToken(email, sessionToken, settings) else null
+    }
+
+    private fun sendSessionConfirmationCode(
+        email: String,
+        sessionToken: String,
+        settings: CoreSettings,
+    ): FxaLoginResult {
+        val totpResp = getWithHawk(
+            "$FXA_API/totp/exists",
+            sessionTokenHex = sessionToken,
+            hawkContext = "sessionToken",
+            settings = settings,
+        )
+        if (totpResp.code in 200..299) {
+            val totpObj = runCatching { JSONObject(totpResp.body) }.getOrNull()
+            if (totpObj?.optBoolean("exists", false) == true && totpObj.optBoolean("verified", false)) {
+                return FxaLoginResult.NeedsVerification(email, sessionToken, "totp")
+            }
+        }
+
+        val resendBody = JSONObject().apply {
+            put("verificationMethod", "email-2fa")
+        }.toString()
+        var resendResp = postJsonWithHawk(
+            "$FXA_API/session/resend_code",
+            resendBody,
+            sessionTokenHex = sessionToken,
+            hawkContext = "sessionToken",
+            settings = settings,
+        )
+        if (resendResp.code !in 200..299) {
+            resendResp = postJsonWithHawk(
+                "$FXA_API/session/resend_code",
+                "{}",
+                sessionTokenHex = sessionToken,
+                hawkContext = "sessionToken",
+                settings = settings,
+            )
+        }
+        if (resendResp.code in 200..299) {
+            return FxaLoginResult.NeedsVerification(email, sessionToken, "email_code")
+        }
+
+        val recResp = postJsonWithHawk(
+            "$FXA_API/recovery_email/resend_code",
+            "{}",
+            sessionTokenHex = sessionToken,
+            hawkContext = "sessionToken",
+            settings = settings,
+        )
+        if (recResp.code in 200..299) {
+            return FxaLoginResult.NeedsVerification(email, sessionToken, "email_link")
+        }
+
+        val errMsg = runCatching { JSONObject(resendResp.body).optString("message") }.getOrNull()
+            ?.ifEmpty { null } ?: "Session confirmation required"
+        return FxaLoginResult.Error(errMsg, FailureCode.SIGN_IN)
     }
 
     fun completeWithSessionToken(
@@ -215,7 +300,11 @@ object MozillaFpnClient {
         )
         if (authResp.code !in 200..299) {
             val errObj = runCatching { JSONObject(authResp.body) }.getOrNull()
+            val errno = errObj?.optInt("errno", -1) ?: -1
             val msg = errObj?.optString("message").orEmpty().ifEmpty { "OAuth authorization failed (${authResp.code})" }
+            if (errno == 138 || msg.contains("Unconfirmed session", ignoreCase = true)) {
+                return sendSessionConfirmationCode(email, sessionToken, settings)
+            }
             return FxaLoginResult.Error(msg, if (authResp.code in listOf(401, 403)) FailureCode.SIGN_IN else FailureCode.OTHER)
         }
         val code = JSONObject(authResp.body).optString("code")
