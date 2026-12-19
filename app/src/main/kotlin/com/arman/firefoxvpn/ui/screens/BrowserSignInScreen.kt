@@ -130,6 +130,10 @@ fun BrowserSignInScreen(
                                                 val data = msg.optJSONObject("data") ?: return
                                                 val token = data.optString("sessionToken").ifEmpty { data.optString("token") }
                                                 val email = data.optString("email").ifEmpty { initialEmail }
+                                                if (msgId != null) {
+                                                    val js = "window.__fxVpnReply(${JSONObject.quote(id)}, $msgId, ${JSONObject.quote(cmd)}, {})"
+                                                    post { evaluateJavascript(js, null) }
+                                                }
                                                 if (token.isNotEmpty() && !captured) {
                                                     captured = true
                                                     post {

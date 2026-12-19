@@ -62,9 +62,22 @@ object MozillaFpnClient {
     private const val FXA_API = "https://api.accounts.firefox.com/v1"
     private const val FXA_OAUTH = "https://oauth.accounts.firefox.com/v1"
     private const val GUARDIAN_API = "https://vpn.mozilla.org/api/v1/fpn"
-    private const val FPN_CLIENT_ID = "565585c1745a144d"
-    private const val FPN_REDIRECT_URI = "https://vpn.mozilla.org/oauth/success"
-    private const val FPN_SCOPE = "https://identity.mozilla.com/apps/fpn"
+    private const val FPN_CLIENT_ID = "5882386c6d801776"
+    private const val FPN_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
+    private const val FPN_SCOPE = "https://identity.mozilla.com/apps/vpn"
+    private const val BROWSER_USER_AGENT =
+        "Mozilla/5.0 (Android 14; Mobile; rv:145.0) Gecko/145.0 Firefox/145.0"
+
+    private val OAUTH_CLIENT_CANDIDATES = listOf(
+        "5882386c6d801776", // Firefox Desktop (public client)
+        "e6eb0d1e856335fc", // Mozilla VPN
+        "a2270f727f45f648", // Firefox for Android (Fenix)
+    )
+
+    private val OAUTH_SCOPE_CANDIDATES = listOf(
+        "https://identity.mozilla.com/apps/vpn",
+        "https://identity.mozilla.com/apps/fpn",
+    )
 
     private val SHARED_RELAYS = listOf(
         "https://fxvpn-relay.arman-relay.workers.dev",
@@ -107,6 +120,12 @@ object MozillaFpnClient {
                 }
                 return completeWithSessionToken(cleanEmail, sessionToken, settings)
             } else {
+                if (resp.code == 406) {
+                    return FxaLoginResult.Error(
+                        "HTTP 406: Mozilla blocked direct login (bot protection). Use browser sign-in instead.",
+                        FailureCode.REFUSED,
+                    )
+                }
                 val errObj = runCatching { JSONObject(resp.body) }.getOrNull()
                 val errno = errObj?.optInt("errno", -1) ?: -1
                 val msg = errObj?.optString("message").orEmpty().ifEmpty { "HTTP ${resp.code}" }
@@ -277,55 +296,14 @@ object MozillaFpnClient {
         sessionToken: String,
         settings: CoreSettings,
     ): FxaLoginResult = runCatching {
-        val verifierBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val codeVerifier = Base64.getUrlEncoder().withoutPadding().encodeToString(verifierBytes)
-        val challengeHash = MessageDigest.getInstance("SHA-256")
-            .digest(codeVerifier.toByteArray(StandardCharsets.US_ASCII))
-        val codeChallenge = Base64.getUrlEncoder().withoutPadding().encodeToString(challengeHash)
-
-        val authReq = JSONObject().apply {
-            put("client_id", FPN_CLIENT_ID)
-            put("scope", FPN_SCOPE)
-            put("state", Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) }))
-            put("code_challenge", codeChallenge)
-            put("code_challenge_method", "S256")
-            put("access_type", "offline")
+        val oauthResult = obtainFpnAccessToken(email, sessionToken, settings)
+        if (oauthResult is FxaOAuthStepResult.NeedsConfirmation) {
+            return sendSessionConfirmationCode(email, sessionToken, settings)
         }
-        val authResp = postJsonWithHawk(
-            "$FXA_API/oauth/authorization",
-            authReq.toString(),
-            sessionTokenHex = sessionToken,
-            hawkContext = "sessionToken",
-            settings = settings,
-        )
-        if (authResp.code !in 200..299) {
-            val errObj = runCatching { JSONObject(authResp.body) }.getOrNull()
-            val errno = errObj?.optInt("errno", -1) ?: -1
-            val msg = errObj?.optString("message").orEmpty().ifEmpty { "OAuth authorization failed (${authResp.code})" }
-            if (errno == 138 || msg.contains("Unconfirmed session", ignoreCase = true)) {
-                return sendSessionConfirmationCode(email, sessionToken, settings)
-            }
-            return FxaLoginResult.Error(msg, if (authResp.code in listOf(401, 403)) FailureCode.SIGN_IN else FailureCode.OTHER)
+        if (oauthResult is FxaOAuthStepResult.Failure) {
+            return FxaLoginResult.Error(oauthResult.message, oauthResult.failureCode)
         }
-        val code = JSONObject(authResp.body).optString("code")
-        if (code.isEmpty()) {
-            return FxaLoginResult.Error("No OAuth code returned", FailureCode.SIGN_IN)
-        }
-
-        val tokenReq = JSONObject().apply {
-            put("client_id", FPN_CLIENT_ID)
-            put("code", code)
-            put("code_verifier", codeVerifier)
-            put("redirect_uri", FPN_REDIRECT_URI)
-        }
-        val tokenResp = postJson("$FXA_OAUTH/token", tokenReq.toString(), settings = settings)
-        if (tokenResp.code !in 200..299) {
-            return FxaLoginResult.Error("OAuth token exchange failed (${tokenResp.code})", FailureCode.SIGN_IN)
-        }
-        val accessToken = JSONObject(tokenResp.body).optString("access_token")
-        if (accessToken.isEmpty()) {
-            return FxaLoginResult.Error("Empty OAuth access token", FailureCode.SIGN_IN)
-        }
+        val accessToken = (oauthResult as FxaOAuthStepResult.Success).accessToken
 
         val fpn = fetchFpnToken(accessToken, settings)
         if (!fpn.ok) {
@@ -344,6 +322,156 @@ object MozillaFpnClient {
         FxaLoginResult.Error(e.message ?: "Auth error", FailureCode.UNREACHABLE)
     }
 
+    private sealed class FxaOAuthStepResult {
+        data class Success(val accessToken: String) : FxaOAuthStepResult()
+        data object NeedsConfirmation : FxaOAuthStepResult()
+        data class Failure(val message: String, val failureCode: String) : FxaOAuthStepResult()
+    }
+
+    private fun isUnconfirmedSession(resp: HttpResult): Boolean {
+        val errObj = runCatching { JSONObject(resp.body) }.getOrNull()
+        val errno = errObj?.optInt("errno", -1) ?: -1
+        val msg = errObj?.optString("message").orEmpty()
+        return errno == 138 || msg.contains("Unconfirmed session", ignoreCase = true)
+    }
+
+    private fun obtainFpnAccessToken(
+        email: String,
+        sessionToken: String,
+        settings: CoreSettings,
+    ): FxaOAuthStepResult {
+        var lastError = "OAuth authorization failed"
+        var lastFailureCode = FailureCode.SIGN_IN
+
+        for (clientId in OAUTH_CLIENT_CANDIDATES) {
+            for (scope in OAUTH_SCOPE_CANDIDATES) {
+                // 1. Prefer direct session-token exchange (fxa-credentials) — avoids redirect_uri / PKCE mismatch
+                val directReq = JSONObject().apply {
+                    put("client_id", clientId)
+                    put("grant_type", "fxa-credentials")
+                    put("scope", scope)
+                    put("access_type", "offline")
+                }
+                val directResp = postJsonWithHawk(
+                    "$FXA_API/oauth/token",
+                    directReq.toString(),
+                    sessionTokenHex = sessionToken,
+                    hawkContext = "sessionToken",
+                    settings = settings,
+                )
+                if (directResp.code in 200..299) {
+                    val token = runCatching { JSONObject(directResp.body).optString("access_token") }.getOrDefault("")
+                    if (token.isNotEmpty()) return FxaOAuthStepResult.Success(token)
+                } else {
+                    if (isUnconfirmedSession(directResp)) return FxaOAuthStepResult.NeedsConfirmation
+                    if (directResp.code == 406) {
+                        return FxaOAuthStepResult.Failure(
+                            "HTTP 406: Mozilla blocked token exchange (bot protection).",
+                            FailureCode.REFUSED,
+                        )
+                    }
+                    val errObj = runCatching { JSONObject(directResp.body) }.getOrNull()
+                    val msg = errObj?.optString("message").orEmpty().ifEmpty { "HTTP ${directResp.code}" }
+                    lastError = msg
+                    lastFailureCode = if (directResp.code in listOf(401, 403)) FailureCode.SIGN_IN else FailureCode.OTHER
+                }
+
+                // 2. Fallback to authorization code flow with PKCE
+                val verifierBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+                val codeVerifier = Base64.getUrlEncoder().withoutPadding().encodeToString(verifierBytes)
+                val challengeHash = MessageDigest.getInstance("SHA-256")
+                    .digest(codeVerifier.toByteArray(StandardCharsets.US_ASCII))
+                val codeChallenge = Base64.getUrlEncoder().withoutPadding().encodeToString(challengeHash)
+                val state = Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) })
+
+                val authReq = JSONObject().apply {
+                    put("client_id", clientId)
+                    put("scope", scope)
+                    put("state", state)
+                    put("response_type", "code")
+                    put("code_challenge", codeChallenge)
+                    put("code_challenge_method", "S256")
+                    put("access_type", "offline")
+                    put("redirect_uri", FPN_REDIRECT_URI)
+                }
+                var authResp = postJsonWithHawk(
+                    "$FXA_API/oauth/authorization",
+                    authReq.toString(),
+                    sessionTokenHex = sessionToken,
+                    hawkContext = "sessionToken",
+                    settings = settings,
+                )
+                if (authResp.code !in 200..299 && isUnconfirmedSession(authResp)) {
+                    return FxaOAuthStepResult.NeedsConfirmation
+                }
+                if (authResp.code !in 200..299) {
+                    val errObj = runCatching { JSONObject(authResp.body) }.getOrNull()
+                    val errno = errObj?.optInt("errno", -1) ?: -1
+                    if (errno == 166 || errno == 169) {
+                        // Retry without PKCE/redirect_uri if server rejects public-client parameters
+                        val plainReq = JSONObject().apply {
+                            put("client_id", clientId)
+                            put("scope", scope)
+                            put("state", state)
+                            put("response_type", "code")
+                            put("access_type", "offline")
+                        }
+                        authResp = postJsonWithHawk(
+                            "$FXA_API/oauth/authorization",
+                            plainReq.toString(),
+                            sessionTokenHex = sessionToken,
+                            hawkContext = "sessionToken",
+                            settings = settings,
+                        )
+                        if (authResp.code !in 200..299 && isUnconfirmedSession(authResp)) {
+                            return FxaOAuthStepResult.NeedsConfirmation
+                        }
+                    } else if (authResp.code == 406) {
+                        return FxaOAuthStepResult.Failure(
+                            "HTTP 406: Mozilla blocked authorization (bot protection).",
+                            FailureCode.REFUSED,
+                        )
+                    }
+                }
+                if (authResp.code in 200..299) {
+                    val authJson = runCatching { JSONObject(authResp.body) }.getOrNull()
+                    val directToken = authJson?.optString("access_token").orEmpty()
+                    if (directToken.isNotEmpty()) return FxaOAuthStepResult.Success(directToken)
+
+                    val code = authJson?.optString("code").orEmpty()
+                    if (code.isNotEmpty()) {
+                        val tokenReq = JSONObject().apply {
+                            put("grant_type", "authorization_code")
+                            put("client_id", clientId)
+                            put("code", code)
+                            put("code_verifier", codeVerifier)
+                            put("redirect_uri", FPN_REDIRECT_URI)
+                        }
+                        var tokenResp = postJson("$FXA_API/oauth/token", tokenReq.toString(), settings = settings)
+                        if (tokenResp.code !in 200..299) {
+                            tokenResp = postJson("$FXA_OAUTH/token", tokenReq.toString(), settings = settings)
+                        }
+                        if (tokenResp.code in 200..299) {
+                            val token = runCatching { JSONObject(tokenResp.body).optString("access_token") }.getOrDefault("")
+                            if (token.isNotEmpty()) return FxaOAuthStepResult.Success(token)
+                        } else {
+                            val tErr = runCatching { JSONObject(tokenResp.body).optString("message") }.getOrNull()
+                                ?.ifEmpty { null } ?: "OAuth token exchange failed (${tokenResp.code})"
+                            lastError = tErr
+                            lastFailureCode = FailureCode.SIGN_IN
+                        }
+                    }
+                } else {
+                    val errObj = runCatching { JSONObject(authResp.body) }.getOrNull()
+                    lastError = errObj?.optString("message").orEmpty().ifEmpty { "OAuth authorization failed (${authResp.code})" }
+                    lastFailureCode = if (authResp.code in listOf(401, 403)) FailureCode.SIGN_IN else FailureCode.OTHER
+                }
+            }
+        }
+        return FxaOAuthStepResult.Failure(lastError, lastFailureCode)
+    }
+
     fun exchangeAuthCode(
         email: String,
         code: String,
@@ -353,12 +481,16 @@ object MozillaFpnClient {
         settings: CoreSettings,
     ): FxaLoginResult = runCatching {
         val tokenReq = JSONObject().apply {
+            put("grant_type", "authorization_code")
             put("client_id", clientId.ifEmpty { FPN_CLIENT_ID })
             put("code", code)
             put("code_verifier", codeVerifier)
             put("redirect_uri", redirectUri.ifEmpty { FPN_REDIRECT_URI })
         }
-        val tokenResp = postJson("$FXA_OAUTH/token", tokenReq.toString(), settings = settings)
+        var tokenResp = postJson("$FXA_API/oauth/token", tokenReq.toString(), settings = settings)
+        if (tokenResp.code !in 200..299) {
+            tokenResp = postJson("$FXA_OAUTH/token", tokenReq.toString(), settings = settings)
+        }
         if (tokenResp.code !in 200..299) {
             return FxaLoginResult.Error("Token exchange failed (${tokenResp.code})", FailureCode.SIGN_IN)
         }
@@ -380,17 +512,30 @@ object MozillaFpnClient {
     }
 
     fun fetchFpnToken(accessToken: String, settings: CoreSettings): FpnTokenResponse {
-        val resp = postJson(
-            "$GUARDIAN_API/token",
-            "{}",
-            headers = mapOf("Authorization" to "Bearer $accessToken"),
+        val authHeaders = mapOf("Authorization" to "Bearer $accessToken")
+        var resp = httpRequest(
+            method = "GET",
+            url = "$GUARDIAN_API/token",
+            body = null,
+            headers = authHeaders,
             settings = settings,
         )
+        if (resp.code == 403 || resp.code == 404) {
+            val actResp = postJson("$GUARDIAN_API/activate", "{}", headers = authHeaders, settings = settings)
+            if (actResp.code in 200..299) {
+                resp = httpRequest("GET", "$GUARDIAN_API/token", null, authHeaders, settings)
+            }
+        }
+        if (resp.code == 405) {
+            resp = postJson("$GUARDIAN_API/token", "{}", headers = authHeaders, settings = settings)
+        }
         if (resp.code in 200..299) {
-            val obj = JSONObject(resp.body)
-            val jwt = obj.optString("token").ifEmpty { obj.optString("jwt") }
+            val obj = runCatching { JSONObject(resp.body) }.getOrNull() ?: JSONObject()
+            val jwt = obj.optString("token")
+                .ifEmpty { obj.optString("jwt") }
+                .ifEmpty { resp.body.trim().takeIf { it.count { c -> c == '.' } == 2 }.orEmpty() }
             val endpoint = obj.optString("endpoint").ifEmpty { obj.optString("proxy_host") }
-            val quota = parseQuota(obj)
+            val quota = parseQuota(obj, resp.headers)
             return FpnTokenResponse(ok = jwt.isNotEmpty(), jwt = jwt, endpoint = endpoint, quota = quota)
         }
         val code = when (resp.code) {
@@ -416,15 +561,23 @@ object MozillaFpnClient {
             settings = settings,
         )
         if (resp.code !in 200..299) return null
-        return runCatching { parseQuota(JSONObject(resp.body)) }.getOrNull()
+        return runCatching { parseQuota(JSONObject(resp.body), resp.headers) }.getOrNull()
     }
 
-    private fun parseQuota(obj: JSONObject): AccountQuota {
+    private fun parseQuota(obj: JSONObject, headers: Map<String, String> = emptyMap()): AccountQuota {
         val usage = obj.optJSONObject("usage") ?: obj
-        val used = usage.optLong("used_bytes", usage.optLong("usedBytes", 0L))
-        val max = usage.optLong("max_bytes", usage.optLong("limitBytes", 53687091200L))
+        val headerLimit = headers["x-quota-limit"]?.toLongOrNull()
+        val headerRemaining = headers["x-quota-remaining"]?.toLongOrNull()
+        val headerReset = headers["x-quota-reset"]?.toLongOrNull()?.let { if (it in 1..9_999_999_999L) it * 1000L else it }
+
+        val max = headerLimit ?: usage.optLong("max_bytes", usage.optLong("limitBytes", 53687091200L))
+        val used = if (headerLimit != null && headerRemaining != null) {
+            (headerLimit - headerRemaining).coerceAtLeast(0L)
+        } else {
+            usage.optLong("used_bytes", usage.optLong("usedBytes", 0L))
+        }
         val unlimited = usage.optBoolean("unlimited", false) || max <= 0L
-        val resetMs = usage.optLong("resets_at", 0L).takeIf { it > 0L }
+        val resetMs = headerReset ?: usage.optLong("resets_at", 0L).takeIf { it > 0L }
         return AccountQuota(
             usedBytes = used,
             limitBytes = if (max > 0L) max else 53687091200L,
@@ -454,7 +607,11 @@ object MozillaFpnClient {
         }
     }
 
-    private data class HttpResult(val code: Int, val body: String)
+    private data class HttpResult(
+        val code: Int,
+        val body: String,
+        val headers: Map<String, String> = emptyMap(),
+    )
 
     private fun postJson(
         url: String,
@@ -522,9 +679,16 @@ object MozillaFpnClient {
             conn.requestMethod = method
             conn.connectTimeout = 12_000
             conn.readTimeout = 15_000
-            conn.setRequestProperty("Accept", "application/json")
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.setRequestProperty("User-Agent", "FX-VPN/2.5 (Android)")
+            conn.setRequestProperty("Accept", "application/json, text/plain, */*")
+            conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            if (body != null) {
+                conn.setRequestProperty("Content-Type", "application/json")
+            }
+            conn.setRequestProperty("User-Agent", BROWSER_USER_AGENT)
+            if (url.contains("accounts.firefox.com")) {
+                conn.setRequestProperty("Origin", "https://accounts.firefox.com")
+                conn.setRequestProperty("Referer", "https://accounts.firefox.com/")
+            }
             for ((k, v) in headers) conn.setRequestProperty(k, v)
             if (body != null) {
                 conn.doOutput = true
@@ -533,7 +697,13 @@ object MozillaFpnClient {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.use { BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).readText() }.orEmpty()
-            HttpResult(code, text)
+            val respHeaders = mutableMapOf<String, String>()
+            conn.headerFields?.forEach { (key, values) ->
+                if (key != null && !values.isNullOrEmpty()) {
+                    respHeaders[key.lowercase()] = values.first()
+                }
+            }
+            HttpResult(code, text, respHeaders)
         }.getOrElse { e ->
             HttpResult(0, e.message ?: "Connection failed")
         }

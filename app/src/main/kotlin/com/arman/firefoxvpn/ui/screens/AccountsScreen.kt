@@ -714,13 +714,29 @@ private fun SignInDialog(
                                 .fillMaxWidth()
                                 .testTag("signin_password_input"),
                         )
-                        TextButton(
-                            onClick = { onSwitchToBrowser(email) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.ui_switch_browser_signin))
+                        val isBotBlocked = state.errorCode == FailureCode.REFUSED &&
+                            state.message.contains("406")
+                        if (isBotBlocked) {
+                            FilledTonalButton(
+                                onClick = { onSwitchToBrowser(email) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("signin_switch_browser_prominent"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.ui_switch_browser_signin))
+                            }
+                        } else {
+                            TextButton(
+                                onClick = { onSwitchToBrowser(email) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.ui_switch_browser_signin))
+                            }
                         }
                     }
                 }
