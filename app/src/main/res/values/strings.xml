@@ -275,9 +275,11 @@
     <string name="proxy_login_hint">Apps must sign in with these. Leave both empty for no login.</string>
     <string name="login_both_or_none">Fill in both, or leave both empty.</string>
     <string name="transport">Protocol</string>
-    <string name="transport_h3">HTTP/3 (QUIC)</string>
-    <string name="transport_h2">HTTP/2 (TCP)</string>
-    <string name="transport_h1">HTTP/1.1 (TLS)</string>
+    <string name="transport_h3">Auto (HTTP/2 → HTTP/1.1)</string>
+    <string name="transport_h2">HTTP/2 (Multiplexed TCP)</string>
+    <string name="transport_h1">HTTP/1.1 (Direct TLS)</string>
+    <string name="mux_enabled">Multiplexing (Mux)</string>
+    <string name="mux_enabled_hint">Shares HTTP/2 connections across up to 4 sockets. Turn off to use dedicated HTTP/1.1 TLS tunnels for better speed on lossy networks.</string>
     <string name="ip_version">IP version</string>
     <string name="ip_version_auto">Auto (IPv4, then IPv6)</string>
     <string name="ip_version_dual">Both at once (dual-stack)</string>

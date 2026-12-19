@@ -7,8 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -21,23 +19,33 @@ import com.arman.firefoxvpn.data.TunForwarder
 import com.arman.firefoxvpn.data.VpnCoreEngine
 import com.arman.firefoxvpn.model.Phase
 import kotlinx.coroutines.*
-import java.io.ByteArrayOutputStream
 
 /**
  * Foreground Android VpnService for FX VPN.
  *
- * Manages the VPN TUN interface (honoring per-app routing include/exclude lists and MTU),
- * runs TunForwarder to tunnel device packets via Mozilla IP Protection / Fastly,
- * monitors network connectivity, and keeps QuickTile and ConnectWidget synchronized.
+ * Establishes the VPN TUN interface (and thus shows Android's status-bar key icon) ONLY after
+ * VpnCoreEngine has verified a real tunnel connection and entered Phase.RUNNING.
+ * On disconnect, closes the TUN fd immediately, detaches and cancels the foreground notification,
+ * and stops the service so neither the key icon nor the "Connected" notification lingers.
  */
 class CoreService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val tunLock = Any()
+
+    @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
+
+    @Volatile
     private var tunForwarder: TunForwarder? = null
+
+    @Volatile
+    private var restarting: Boolean = false
+
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         VpnCoreEngine.init(applicationContext)
         VpnCoreEngine.attachSocketProtector(
             protectTcp = { protect(it) },
@@ -51,34 +59,44 @@ class CoreService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                turnOff(this)
+                on = false
+                connected = false
+                VpnCoreEngine.setPowerOn(false)
+                shutdownService()
                 return START_NOT_STICKY
             }
             ACTION_RESTART -> {
-                VpnCoreEngine.setPowerOn(false)
+                cancelErrorNotification(this)
+                on = true
+                connected = false
                 closeTun()
-                VpnCoreEngine.setPowerOn(true)
+                promoteForeground()
+                restarting = true
+                try {
+                    VpnCoreEngine.setPowerOn(false)
+                    VpnCoreEngine.setPowerOn(true)
+                } finally {
+                    restarting = false
+                }
             }
             ACTION_RECONNECT -> {
-                if (on) {
+                if (on && connected && usesVpn(this)) {
                     closeTun()
                     setupVpnInterface()
                 }
-                updateNotification()
+                if (on) updateNotification()
                 return START_STICKY
             }
             else -> {
+                cancelErrorNotification(this)
                 on = true
+                connected = false
+                closeTun()
+                promoteForeground()
                 VpnCoreEngine.setPowerOn(true)
             }
         }
 
-        promoteForeground()
-        if (usesVpn(this)) {
-            setupVpnInterface()
-        } else {
-            closeTun()
-        }
         QuickTile.refresh(this)
         ConnectWidget.updateAll(this)
         return START_STICKY
@@ -100,14 +118,44 @@ class CoreService : VpnService() {
     private fun observeStatus() {
         serviceScope.launch {
             VpnCoreEngine.status.collect { s ->
-                val isRunning = s.state.phase == Phase.RUNNING
+                if (restarting) return@collect
+                val isRunning = on && s.powerOn && s.state.phase == Phase.RUNNING
                 connected = isRunning
-                if (s.state.phase == Phase.ERROR && !s.powerOn) {
-                    closeTun()
+
+                when {
+                    !s.powerOn -> {
+                        if (on) {
+                            if (s.state.phase == Phase.ERROR && s.connectFailure.isNotEmpty()) {
+                                postErrorNotification(this@CoreService, s.connectFailure)
+                            }
+                            shutdownService()
+                        } else {
+                            closeTun()
+                            cancelStatusNotification(this@CoreService)
+                        }
+                        return@collect
+                    }
+                    !on -> {
+                        closeTun()
+                        return@collect
+                    }
+                    isRunning -> {
+                        if (usesVpn(this@CoreService)) {
+                            if (tunInterface == null) {
+                                setupVpnInterface()
+                            }
+                        } else {
+                            closeTun()
+                        }
+                        updateNotification()
+                    }
+                    else -> {
+                        // Phase.STARTING / Phase.WAITING: keep TUN closed so the key icon only appears after connecting
+                        closeTun()
+                        updateNotification()
+                    }
                 }
-                if (on) {
-                    updateNotification()
-                }
+
                 QuickTile.refresh(this@CoreService)
                 ConnectWidget.updateAll(this@CoreService)
             }
@@ -119,69 +167,106 @@ class CoreService : VpnService() {
             Log.w(TAG, "VPN permission not granted yet; keeping proxy-only mode")
             return
         }
-        closeTun()
-        val settings = VpnCoreEngine.coreSettings.value
-        val routing = VpnCoreEngine.appRouting.value
-        val mtu = if (settings.tunMtu in 1280..9000) settings.tunMtu else 1500
+        val currentStatus = VpnCoreEngine.status.value
+        if (!on || !currentStatus.powerOn || currentStatus.state.phase != Phase.RUNNING) {
+            return
+        }
 
-        runCatching {
-            val builder = Builder()
-                .setSession(getString(R.string.app_name))
-                .setMtu(mtu)
-                .addAddress("10.0.0.2", 32)
-                .addRoute("0.0.0.0", 0)
-                .addDnsServer("1.1.1.1")
-                .addDnsServer("8.8.8.8")
+        synchronized(tunLock) {
+            if (tunInterface != null) return
+            val settings = VpnCoreEngine.coreSettings.value
+            val routing = VpnCoreEngine.appRouting.value
+            val mtu = if (settings.tunMtu in 1280..9000) settings.tunMtu else 1500
 
-            if (routing.routingEnabled) {
-                if (routing.onlyChosen && routing.only.isNotEmpty()) {
-                    for (pkg in routing.only) {
-                        runCatching { builder.addAllowedApplication(pkg) }
+            runCatching {
+                val builder = Builder()
+                    .setSession(getString(R.string.app_name))
+                    .setMtu(mtu)
+                    .addAddress("10.0.0.2", 32)
+                    .addRoute("0.0.0.0", 0)
+                    .addDnsServer("1.1.1.1")
+                    .addDnsServer("8.8.8.8")
+
+                if (routing.routingEnabled) {
+                    if (routing.onlyChosen && routing.only.isNotEmpty()) {
+                        for (pkg in routing.only) {
+                            runCatching { builder.addAllowedApplication(pkg) }
+                        }
+                    } else if (!routing.onlyChosen) {
+                        runCatching { builder.addDisallowedApplication(packageName) }
+                        for (pkg in routing.bypass) {
+                            runCatching { builder.addDisallowedApplication(pkg) }
+                        }
                     }
-                } else if (!routing.onlyChosen) {
+                } else {
                     runCatching { builder.addDisallowedApplication(packageName) }
-                    for (pkg in routing.bypass) {
-                        runCatching { builder.addDisallowedApplication(pkg) }
-                    }
                 }
-            } else {
-                runCatching { builder.addDisallowedApplication(packageName) }
-            }
 
-            val established = builder.establish()
-            tunInterface = established
-            if (established != null) {
-                VpnCoreEngine.appendLog("INFO", "VPN TUN interface established (MTU=$mtu)")
-                val forwarder = TunForwarder(
-                    tunFd = established,
-                    mtu = mtu,
-                    scope = serviceScope,
-                    settingsProvider = { VpnCoreEngine.coreSettings.value },
-                    activeTokenProvider = { VpnCoreEngine.activeTunnelCredentials() },
-                    probeHostProvider = { VpnCoreEngine.probeHostFor(it) },
-                    protectSocket = { protect(it) },
-                    protectDatagram = { protect(it) },
-                    onTraffic = VpnCoreEngine::recordTrafficFromEngine,
-                    onConnectionEvent = VpnCoreEngine::recordConnectionEvent,
-                    onAuthError = VpnCoreEngine::onTunnelAuthRejected,
-                    onLog = VpnCoreEngine::appendLog,
-                )
-                tunForwarder = forwarder
-                forwarder.start()
-            } else {
-                VpnCoreEngine.appendLog("ERROR", "VpnService.Builder.establish() returned null")
+                val established = builder.establish()
+                if (established != null) {
+                    // Guard against disconnecting while establish() was in flight
+                    val latest = VpnCoreEngine.status.value
+                    if (!on || !latest.powerOn || latest.state.phase != Phase.RUNNING) {
+                        runCatching { established.close() }
+                        return
+                    }
+
+                    tunInterface = established
+                    VpnCoreEngine.appendLog("INFO", "VPN TUN interface established (MTU=$mtu)")
+                    val forwarder = TunForwarder(
+                        tunFd = established,
+                        mtu = mtu,
+                        scope = serviceScope,
+                        settingsProvider = { VpnCoreEngine.coreSettings.value },
+                        activeTokenProvider = { VpnCoreEngine.activeTunnelCredentials() },
+                        probeHostProvider = { VpnCoreEngine.probeHostFor(it) },
+                        protectSocket = { protect(it) },
+                        protectDatagram = { protect(it) },
+                        onTraffic = VpnCoreEngine::recordTrafficFromEngine,
+                        onConnectionEvent = VpnCoreEngine::recordConnectionEvent,
+                        onAuthError = VpnCoreEngine::onTunnelAuthRejected,
+                        onLog = VpnCoreEngine::appendLog,
+                    )
+                    tunForwarder = forwarder
+                    forwarder.start()
+                } else {
+                    VpnCoreEngine.appendLog("ERROR", "VpnService.Builder.establish() returned null")
+                }
+            }.onFailure { e ->
+                Log.e(TAG, "Failed to establish VPN interface", e)
+                VpnCoreEngine.appendLog("ERROR", "VPN interface error: ${e.message}")
+                runCatching { tunInterface?.close() }
+                tunInterface = null
+                tunForwarder = null
             }
-        }.onFailure { e ->
-            Log.e(TAG, "Failed to establish VPN interface", e)
-            VpnCoreEngine.appendLog("ERROR", "VPN interface error: ${e.message}")
         }
     }
 
     private fun closeTun() {
-        tunForwarder?.stop()
-        tunForwarder = null
-        runCatching { tunInterface?.close() }
-        tunInterface = null
+        synchronized(tunLock) {
+            val fwd = tunForwarder
+            tunForwarder = null
+            val fd = tunInterface
+            tunInterface = null
+            fwd?.stop()
+            runCatching { fd?.close() }
+        }
+    }
+
+    private fun shutdownService() {
+        on = false
+        connected = false
+        closeTun()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        cancelStatusNotification(this)
+        QuickTile.refresh(this)
+        ConnectWidget.updateAll(this)
+        stopSelf()
     }
 
     private fun registerNetworkMonitor() {
@@ -205,6 +290,7 @@ class CoreService : VpnService() {
     }
 
     private fun updateNotification() {
+        if (!on || !VpnCoreEngine.status.value.powerOn) return
         val nm = getSystemService(NotificationManager::class.java) ?: return
         nm.notify(NOTIFICATION_ID, buildNotification(this))
     }
@@ -215,13 +301,24 @@ class CoreService : VpnService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         on = false
         connected = false
         closeTun()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        cancelStatusNotification(this)
         VpnCoreEngine.detachSocketProtector()
         networkCallback?.let { cb ->
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
         }
+        networkCallback = null
         serviceScope.cancel()
         QuickTile.refresh(this)
         ConnectWidget.updateAll(this)
@@ -232,9 +329,13 @@ class CoreService : VpnService() {
         private const val TAG = "CoreService"
         private const val CHANNEL_ID = "vpn_status"
         private const val NOTIFICATION_ID = 42
+        private const val ERROR_NOTIFICATION_ID = 43
         private const val ACTION_STOP = "com.arman.firefoxvpn.ACTION_STOP"
         private const val ACTION_RESTART = "com.arman.firefoxvpn.ACTION_RESTART"
         private const val ACTION_RECONNECT = "com.arman.firefoxvpn.ACTION_RECONNECT"
+
+        @Volatile
+        private var activeInstance: CoreService? = null
 
         @Volatile
         var on: Boolean = false
@@ -251,6 +352,7 @@ class CoreService : VpnService() {
 
         fun turnOn(context: Context) {
             VpnCoreEngine.init(context)
+            cancelErrorNotification(context)
             val intent = Intent(context, CoreService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -263,13 +365,24 @@ class CoreService : VpnService() {
             on = false
             connected = false
             VpnCoreEngine.setPowerOn(false)
-            context.stopService(Intent(context, CoreService::class.java))
+            // Immediately close TUN, drop foreground state, and remove notification
+            // (Android keeps a bound VpnService alive across stopService() if the TUN fd stays open.)
+            val instance = activeInstance
+            if (instance != null) {
+                instance.shutdownService()
+            } else {
+                cancelStatusNotification(context)
+                runCatching {
+                    context.stopService(Intent(context, CoreService::class.java))
+                }
+            }
+            cancelStatusNotification(context)
             QuickTile.refresh(context)
             ConnectWidget.updateAll(context)
         }
 
         fun reconnect(context: Context) {
-            if (!on) return
+            if (!on || !connected) return
             val intent = Intent(context, CoreService::class.java).setAction(ACTION_RECONNECT)
             context.startService(intent)
         }
@@ -277,9 +390,49 @@ class CoreService : VpnService() {
         fun notifyStateChanged(context: Context) {
             QuickTile.refresh(context)
             ConnectWidget.updateAll(context)
-            if (on) {
+            if (on && VpnCoreEngine.status.value.powerOn) {
                 val nm = context.getSystemService(NotificationManager::class.java)
                 nm?.notify(NOTIFICATION_ID, buildNotification(context))
+            }
+        }
+
+        private fun cancelStatusNotification(context: Context) {
+            runCatching {
+                context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            }
+        }
+
+        private fun cancelErrorNotification(context: Context) {
+            runCatching {
+                context.getSystemService(NotificationManager::class.java)?.cancel(ERROR_NOTIFICATION_ID)
+            }
+        }
+
+        private fun postErrorNotification(context: Context, message: String) {
+            runCatching {
+                ensureChannel(context)
+                val openIntent = PendingIntent.getActivity(
+                    context,
+                    3,
+                    Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Notification.Builder(context, CHANNEL_ID)
+                } else {
+                    @Suppress("DEPRECATION")
+                    Notification.Builder(context)
+                }
+                val notification = builder
+                    .setSmallIcon(R.drawable.ic_stat_logo)
+                    .setContentTitle(context.getString(R.string.state_error))
+                    .setContentText(message.take(120))
+                    .setContentIntent(openIntent)
+                    .setOngoing(false)
+                    .setAutoCancel(true)
+                    .build()
+                context.getSystemService(NotificationManager::class.java)
+                    ?.notify(ERROR_NOTIFICATION_ID, notification)
             }
         }
 

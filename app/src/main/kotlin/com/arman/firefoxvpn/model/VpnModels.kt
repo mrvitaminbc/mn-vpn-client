@@ -344,7 +344,8 @@ data class CoreSettings(
     val proxyIdleSleepMinutes: Int = 0,
     val proxyVerboseLogs: Boolean = false,
     val accountsSwitchThresholdPercent: Int = 95,
-    val networkTransport: String = "h3", // h3 | h2 | h1
+    val networkTransport: String = "h3", // h3 (auto h2->h1) | h2 | h1
+    val networkMuxEnabled: Boolean = true, // HTTP/2 multiplexing toggle
     val networkIpVersion: String = "auto", // auto | dual | v6_first | v4 | v6
     val networkWarpEnabled: Boolean = false,
     val networkWarpAlways: Boolean = false,

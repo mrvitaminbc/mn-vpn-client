@@ -317,7 +317,7 @@ class LocalProxyServer(
     ) {
         client.soTimeout = 0
         val up = Thread({
-            val buf = ByteArray(16384)
+            val buf = ByteArray(65536)
             try {
                 while (true) {
                     val n = clientIn.read(buf)
@@ -341,7 +341,7 @@ class LocalProxyServer(
             start()
         }
 
-        val buf = ByteArray(16384)
+        val buf = ByteArray(65536)
         try {
             while (true) {
                 val n = tunnel.input.read(buf)

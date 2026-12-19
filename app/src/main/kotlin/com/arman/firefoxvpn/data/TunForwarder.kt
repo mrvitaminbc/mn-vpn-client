@@ -51,6 +51,7 @@ class TunForwarder(
     private var readerJob: Job? = null
     private val workerPool: ExecutorService = Executors.newCachedThreadPool()
     private val tunWriteLock = Any()
+    private var tunIn: FileInputStream? = null
     private var tunOut: FileOutputStream? = null
 
     private data class DnsCacheKey(val name: String, val qType: Int)
@@ -78,7 +79,7 @@ class TunForwarder(
         @Volatile var closed: Boolean = false
         @Volatile var clientFin: Boolean = false
         @Volatile var tunnel: TunnelConnection? = null
-        val uplinkQueue = LinkedBlockingQueue<ByteArray>(256)
+        val uplinkQueue = LinkedBlockingQueue<ByteArray>(512)
         val bytesIn = AtomicLong(0L)
         val bytesOut = AtomicLong(0L)
         val connected = AtomicBoolean(false)
@@ -93,14 +94,15 @@ class TunForwarder(
     fun start() {
         if (!running.compareAndSet(false, true)) return
         val fd = tunFd.fileDescriptor
-        val tunIn = FileInputStream(fd)
+        val input = FileInputStream(fd)
+        tunIn = input
         tunOut = FileOutputStream(fd)
 
         readerJob = scope.launch(Dispatchers.IO) {
             val packet = ByteArray(maxOf(mtu, 4096))
             onLog("INFO", "TUN forwarder started (MTU=$mtu)")
             while (isActive && running.get()) {
-                val len = runCatching { tunIn.read(packet) }.getOrDefault(-1)
+                val len = runCatching { input.read(packet) }.getOrDefault(-1)
                 if (len <= 0) {
                     if (!running.get()) break
                     continue
@@ -128,6 +130,10 @@ class TunForwarder(
         readerJob = null
         tcpSessions.values.forEach { closeTcpSession(it, sendRst = false) }
         tcpSessions.clear()
+        runCatching { tunIn?.close() }
+        tunIn = null
+        runCatching { tunOut?.close() }
+        tunOut = null
         runCatching { workerPool.shutdownNow() }
     }
 
@@ -473,16 +479,36 @@ class TunForwarder(
             session.tunnel = conn
             session.connected.set(true)
             synchronized(session.stateLock) {
-                sendTcpControl(session, flags = 0x12, payload = ByteArray(0))
+                val mss = (mtu - 40).coerceIn(512, 1400)
+                sendTcpSynAck(session, mss)
                 session.serverSeq = (session.serverSeq + 1L) and 0xFFFFFFFFL
             }
 
             // Dedicated ordered uplink writer preserves exact TCP byte ordering inside TLS streams
+            // and batches immediately queued segments to cut TLS record overhead.
             val writer = Thread({
                 try {
                     while (running.get() && !session.closed) {
-                        val chunk = session.uplinkQueue.poll(1, TimeUnit.SECONDS) ?: continue
-                        if (chunk.isEmpty()) {
+                        var chunk = session.uplinkQueue.poll(1, TimeUnit.SECONDS) ?: continue
+                        var eof = false
+                        var sentBatch = 0L
+                        while (true) {
+                            if (chunk.isEmpty()) {
+                                eof = true
+                                break
+                            }
+                            conn.output.write(chunk)
+                            sentBatch += chunk.size.toLong()
+                            if (sentBatch >= 65536L) break
+                            val next = session.uplinkQueue.poll() ?: break
+                            chunk = next
+                        }
+                        if (sentBatch > 0L) {
+                            conn.output.flush()
+                            session.bytesOut.addAndGet(sentBatch)
+                            onTraffic(0L, sentBatch, conn.direct)
+                        }
+                        if (eof) {
                             // Half-close marker from client FIN
                             if (conn.isMultiplexed) {
                                 runCatching { conn.output.close() }
@@ -491,10 +517,6 @@ class TunForwarder(
                             }
                             break
                         }
-                        conn.output.write(chunk)
-                        conn.output.flush()
-                        session.bytesOut.addAndGet(chunk.size.toLong())
-                        onTraffic(0L, chunk.size.toLong(), conn.direct)
                     }
                 } catch (_: Throwable) {
                     closeTcpSession(session, sendRst = true)
@@ -505,15 +527,22 @@ class TunForwarder(
             }
             session.writerThread = writer
 
-            val buf = ByteArray((mtu - 40).coerceIn(512, 1420))
+            val mss = (mtu - 40).coerceIn(512, 1400)
+            val buf = ByteArray(32768)
             while (running.get() && !session.closed) {
                 val read = conn.input.read(buf)
                 if (read <= 0) break
-                val chunk = buf.copyOf(read)
                 synchronized(session.stateLock) {
                     if (session.closed) break
-                    sendTcpControl(session, flags = 0x18, payload = chunk)
-                    session.serverSeq = (session.serverSeq + read.toLong()) and 0xFFFFFFFFL
+                    var offset = 0
+                    while (offset < read && !session.closed) {
+                        val segLen = minOf(mss, read - offset)
+                        val seg = buf.copyOfRange(offset, offset + segLen)
+                        val flags = if (offset + segLen >= read) 0x18 else 0x10
+                        sendTcpControl(session, flags = flags, payload = seg)
+                        session.serverSeq = (session.serverSeq + segLen.toLong()) and 0xFFFFFFFFL
+                        offset += segLen
+                    }
                 }
                 session.bytesIn.addAndGet(read.toLong())
                 onTraffic(read.toLong(), 0L, conn.direct)
@@ -593,6 +622,31 @@ class TunForwarder(
         return pkt
     }
 
+    private fun sendTcpSynAck(session: TcpSession, mss: Int) {
+        val options = byteArrayOf(
+            0x02, 0x04,
+            ((mss ushr 8) and 0xFF).toByte(),
+            (mss and 0xFF).toByte(),
+        )
+        val tcpLen = 20 + options.size
+        val totalLen = 20 + tcpLen
+        val pkt = ByteArray(totalLen)
+        writeIpv4Header(pkt, totalLen, protocol = 6, srcIp = session.key.dstIp, dstIp = session.key.srcIp)
+        writeUShort(pkt, 20, session.key.dstPort)
+        writeUShort(pkt, 22, session.key.srcPort)
+        writeUInt(pkt, 24, session.serverSeq)
+        writeUInt(pkt, 28, session.clientSeq)
+        pkt[32] = ((tcpLen / 4) shl 4).toByte()
+        pkt[33] = 0x12.toByte()
+        writeUShort(pkt, 34, 65535)
+        writeUShort(pkt, 36, 0)
+        writeUShort(pkt, 38, 0)
+        System.arraycopy(options, 0, pkt, 40, options.size)
+        val csum = transportChecksum(session.key.dstIp, session.key.srcIp, 6, pkt, 20, tcpLen)
+        writeUShort(pkt, 36, csum)
+        writeToTun(pkt)
+    }
+
     private fun sendTcpControl(session: TcpSession, flags: Int, payload: ByteArray) {
         val pkt = buildTcpIpv4Packet(
             srcIp = session.key.dstIp,
@@ -612,7 +666,6 @@ class TunForwarder(
         synchronized(tunWriteLock) {
             runCatching {
                 out.write(pkt)
-                out.flush()
             }
         }
     }

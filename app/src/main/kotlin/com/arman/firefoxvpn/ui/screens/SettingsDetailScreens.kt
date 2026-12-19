@@ -474,6 +474,35 @@ fun ConnectionSettingsScreen(
                         }
                     }
 
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = stringResource(R.string.mux_enabled),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = stringResource(R.string.mux_enabled_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = coreSettings.networkMuxEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateCoreSettings { it.copy(networkMuxEnabled = enabled) }
+                            },
+                            enabled = coreSettings.networkTransport != "h1",
+                            modifier = Modifier.testTag("mux_enabled_switch"),
+                        )
+                    }
+
                     val ipLabel = when (coreSettings.networkIpVersion) {
                         "dual" -> stringResource(R.string.ip_version_dual)
                         "v6_first" -> stringResource(R.string.ip_version_v6_first)

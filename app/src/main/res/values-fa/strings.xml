@@ -275,9 +275,11 @@
     <string name="proxy_login_hint">در صورت خالی بودن، بدون نیاز به ورود است.</string>
     <string name="login_both_or_none">هر دو را پر کنید یا هر دو را خالی بگذارید.</string>
     <string name="transport">پروتکل انتقال</string>
-    <string name="transport_h3">HTTP/3 (QUIC)</string>
+    <string name="transport_h3">خودکار (HTTP/2 سپس HTTP/1.1)</string>
     <string name="transport_h2">HTTP/2 (مالتی‌پلکس سریع)</string>
-    <string name="transport_h1">HTTP/1.1 (TLS)</string>
+    <string name="transport_h1">HTTP/1.1 (تونل مستقل TLS)</string>
+    <string name="mux_enabled">مالتی‌پلکس (Mux)</string>
+    <string name="mux_enabled_hint">به اشتراک‌گذاری جریان‌ها روی حداکثر ۴ اتصال HTTP/2. در صورت افت سرعت یا پکت‌لاس، خاموش کنید تا هر اتصال تونل TLS مستقل بگیرد.</string>
     <string name="ip_version">نسخه IP</string>
     <string name="ip_version_auto">خودکار (IPv4 سپس IPv6)</string>
     <string name="ip_version_dual">هر دو هم‌زمان (Dual-Stack)</string>

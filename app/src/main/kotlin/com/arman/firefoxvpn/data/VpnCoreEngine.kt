@@ -46,6 +46,7 @@ object VpnCoreEngine {
     private var socketProtectorUdp: (DatagramSocket) -> Boolean = { true }
 
     private var localProxyServer: LocalProxyServer? = null
+    private var connectJob: Job? = null
     private var tickerJob: Job? = null
     private var tokenMaintenanceJob: Job? = null
     private var reconnectJob: Job? = null
@@ -57,6 +58,7 @@ object VpnCoreEngine {
     private val sessionOutBytes = AtomicLong(0L)
     private val logSeq = AtomicLong(0L)
     private val reconnectAttempt = AtomicLong(0L)
+    private val sessionEpoch = AtomicLong(0L)
 
     private val _coreSettings = MutableStateFlow(CoreSettings())
     val coreSettings: StateFlow<CoreSettings> = _coreSettings.asStateFlow()
@@ -149,6 +151,9 @@ object VpnCoreEngine {
 
     fun setPowerOn(on: Boolean) {
         if (!on) {
+            sessionEpoch.incrementAndGet()
+            connectJob?.cancel()
+            connectJob = null
             reconnectJob?.cancel()
             reconnectJob = null
             tokenMaintenanceJob?.cancel()
@@ -216,6 +221,10 @@ object VpnCoreEngine {
             return
         }
 
+        connectJob?.cancel()
+        reconnectJob?.cancel()
+        reconnectJob = null
+        val epoch = sessionEpoch.incrementAndGet()
         _status.update {
             it.copy(
                 powerOn = true,
@@ -225,12 +234,15 @@ object VpnCoreEngine {
             )
         }
 
-        engineScope.launch {
-            startEngineInternal()
+        connectJob = engineScope.launch {
+            startEngineInternal(epoch)
         }
     }
 
-    private suspend fun startEngineInternal() = withContext(Dispatchers.IO) {
+    private suspend fun startEngineInternal(epoch: Long) = withContext(Dispatchers.IO) {
+        fun isCurrentSession(): Boolean =
+            isActive && sessionEpoch.get() == epoch && _status.value.powerOn
+
         val settings = _coreSettings.value
         val active = ensureActiveAccount()
 
@@ -244,11 +256,13 @@ object VpnCoreEngine {
                 )
             }
             val refreshed = refreshAccountTokenInternal(active.id)
+            if (!isCurrentSession()) return@withContext
             if (!refreshed && ensureActiveAccount()?.proxyPassJwt.isNullOrEmpty() && !settings.networkWarpOnly) {
                 val msg = "Could not obtain Mozilla ProxyPass token. Refresh account or sign in again."
                 appendLog("ERROR", msg)
                 _status.update {
                     it.copy(
+                        powerOn = false,
                         connectPending = false,
                         connectFailure = msg,
                         state = EngineState(phase = Phase.ERROR, code = FailureCode.SIGN_IN, message = msg),
@@ -259,12 +273,14 @@ object VpnCoreEngine {
             }
         }
 
+        if (!isCurrentSession()) return@withContext
         val readyAccount = ensureActiveAccount()
         if ((readyAccount == null || readyAccount.proxyPassJwt.isEmpty()) && !settings.networkWarpOnly) {
             val msg = "Missing Mozilla ProxyPass token. Please sign in again."
             appendLog("ERROR", msg)
             _status.update {
                 it.copy(
+                    powerOn = false,
                     connectPending = false,
                     connectFailure = msg,
                     state = EngineState(phase = Phase.ERROR, code = StateCode.NO_USABLE_ACCOUNT, message = msg),
@@ -294,15 +310,19 @@ object VpnCoreEngine {
                 appendLog("ERROR", "Proxy bind failed: $msg")
                 _status.update {
                     it.copy(
+                        powerOn = false,
                         connectPending = false,
                         connectFailure = msg,
                         state = EngineState(phase = Phase.ERROR, code = StateCode.PORT_IN_USE, message = msg),
+                        proxy = it.proxy.copy(running = false, active = false),
                     )
                 }
                 return@withContext
             }
             localProxyServer = srv
         }
+
+        if (!isCurrentSession()) return@withContext
 
         val currentStatus = _status.value
         val selCode = currentStatus.selection.ifEmpty {
@@ -333,11 +353,14 @@ object VpnCoreEngine {
 
         // Verify real tunnel reachability BEFORE declaring Phase.RUNNING (Connected)!
         val test = testConnection()
-        if (!_status.value.powerOn) return@withContext
+        if (!isCurrentSession()) return@withContext
 
         if (!test.ok) {
             val errMsg = test.error.ifEmpty { "Could not reach Mozilla Fastly proxy ($probeTarget)" }
             appendLog("ERROR", "Connection failed: $errMsg")
+            localProxyServer?.stop()
+            localProxyServer = null
+            MozillaTunnelClient.closeAllPooledSessions()
             _status.update {
                 it.copy(
                     powerOn = false,
@@ -348,7 +371,7 @@ object VpnCoreEngine {
                         code = test.errorCode.ifEmpty { FailureCode.UNREACHABLE },
                         message = errMsg,
                     ),
-                    proxy = it.proxy.copy(active = false, wakeError = errMsg, wakeErrorCode = test.errorCode),
+                    proxy = it.proxy.copy(running = false, active = false, wakeError = errMsg, wakeErrorCode = test.errorCode),
                 )
             }
             return@withContext
@@ -437,11 +460,12 @@ object VpnCoreEngine {
                 state = EngineState(phase = Phase.STARTING, message = "Reconnecting…"),
             )
         }
+        val epoch = sessionEpoch.get()
         reconnectJob = engineScope.launch {
             delay(delayMs)
-            if (_status.value.powerOn && _networkAvailable.value) {
+            if (sessionEpoch.get() == epoch && _status.value.powerOn && _networkAvailable.value) {
                 MozillaTunnelClient.closeAllPooledSessions()
-                startEngineInternal()
+                startEngineInternal(epoch)
             }
         }
     }
@@ -763,6 +787,7 @@ object VpnCoreEngine {
         _coreSettings.value = after
         saveCoreSettings()
         if (before.networkTransport != after.networkTransport ||
+            before.networkMuxEnabled != after.networkMuxEnabled ||
             before.networkTlsFragment != after.networkTlsFragment ||
             before.networkUpstreamProxy != after.networkUpstreamProxy
         ) {
