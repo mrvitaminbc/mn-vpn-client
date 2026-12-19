@@ -28,11 +28,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.arman.firefoxvpn.R
 import com.arman.firefoxvpn.model.*
 import com.arman.firefoxvpn.ui.components.*
 import com.arman.firefoxvpn.ui.theme.*
 import com.arman.firefoxvpn.ui.util.Formatters
+import kotlinx.coroutines.delay
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -40,6 +43,7 @@ import kotlin.math.sin
 @Composable
 fun HomeScreen(
     status: CoreStatus,
+    usage: DataUsage,
     appSettings: AppSettingsData,
     appRouting: AppRoutingConfig,
     networkAvailable: Boolean,
@@ -73,56 +77,156 @@ fun HomeScreen(
             isWaiting -> if (darkTheme) MidnightPalette.Busy else DayHomePalette.Busy
             else -> if (darkTheme) MidnightPalette.Idle else DayHomePalette.Idle
         },
-        animationSpec = tween(350),
+        animationSpec = tween(420),
         label = "orbAccent",
     )
 
+    // Live connection uptime ticker
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(isConnected, status.state.sinceMs) {
+        while (isConnected) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val uptimeText = remember(isConnected, status.state.sinceMs, nowMs) {
+        val since = status.state.sinceMs
+        if (!isConnected || since == null || since <= 0L) {
+            "00:00:00"
+        } else {
+            val totalSec = ((nowMs - since) / 1000L).coerceAtLeast(0L)
+            val h = totalSec / 3600L
+            val m = (totalSec % 3600L) / 60L
+            val s = totalSec % 60L
+            String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+        }
+    }
+
     val bgGradient = if (darkTheme) {
-        Brush.verticalGradient(listOf(MidnightPalette.Top, MidnightPalette.Bottom))
+        Brush.verticalGradient(listOf(MidnightPalette.Top, MidnightPalette.Mid, MidnightPalette.Bottom))
     } else {
-        Brush.verticalGradient(listOf(DayHomePalette.Top, DayHomePalette.Bottom))
+        Brush.verticalGradient(listOf(DayHomePalette.Top, DayHomePalette.Mid, DayHomePalette.Bottom))
     }
 
     val onBgColor = if (darkTheme) Color.White else MaterialTheme.colorScheme.onSurface
     val mutedBgColor = if (darkTheme) MidnightPalette.Muted else MaterialTheme.colorScheme.onSurfaceVariant
+    val cardBg = if (darkTheme) MidnightPalette.CardGlass.copy(alpha = 0.85f) else DayHomePalette.CardGlass
+    val cardBorder = if (darkTheme) MidnightPalette.CardBorder else DayHomePalette.CardBorder
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(bgGradient),
     ) {
+        // Atmospheric ambient radial glow layer
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val glowCenter = Offset(size.width * 0.5f, size.height * 0.27f)
+            val radius = size.minDimension * 0.68f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accentColor.copy(alpha = if (isConnected) 0.22f else 0.13f),
+                        accentColor.copy(alpha = 0.04f),
+                        Color.Transparent,
+                    ),
+                    center = glowCenter,
+                    radius = radius,
+                ),
+                center = glowCenter,
+                radius = radius,
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .widthIn(max = 600.dp)
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Brand header row
+            // Sleek Cockpit Header Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 12.dp),
+                    .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Image(
-                    painter = painterResource(R.drawable.brand_logo),
-                    contentDescription = null,
-                    modifier = Modifier.size(26.dp),
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = onBgColor,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = accentColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.28f)),
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Image(
+                                painter = painterResource(R.drawable.brand_logo),
+                                contentDescription = stringResource(R.string.app_name),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = onBgColor,
+                        )
+                        Text(
+                            text = if (isConnected) {
+                                Formatters.ltr(uptimeText)
+                            } else {
+                                stringResource(R.string.ui_protocol_h2)
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = if (isConnected) MonoFontFamily else MaterialTheme.typography.labelSmall.fontFamily,
+                            ),
+                            color = if (isConnected) accentColor else mutedBgColor,
+                        )
+                    }
+                }
+
+                // Live Engine Protocol Pill
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = cardBg,
+                    border = BorderStroke(1.dp, cardBorder),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(accentColor),
+                        )
+                        Text(
+                            text = if (status.proxy.viaWarp) {
+                                stringResource(R.string.warp)
+                            } else {
+                                stringResource(R.string.ui_protocol_h2)
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = onBgColor,
+                        )
+                    }
+                }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
 
             // Central Power Orb
             PowerOrb(
@@ -133,16 +237,16 @@ fun HomeScreen(
                 onClick = onTogglePower,
             )
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
 
             // Headline State
             val stateTitle = when {
-                !networkAvailable -> stringResource(R.string.state_waiting)
                 status.connectPending || status.state.phase == Phase.STARTING -> stringResource(R.string.state_connecting)
-                status.state.phase == Phase.RUNNING -> stringResource(R.string.state_connected)
+                status.state.phase == Phase.RUNNING -> "Connected"
+                !networkAvailable -> stringResource(R.string.state_waiting)
                 status.state.phase == Phase.WAITING -> stringResource(R.string.state_waiting)
                 status.state.phase == Phase.ERROR -> stringResource(R.string.state_error)
-                else -> stringResource(R.string.state_off)
+                else -> "Disconnected"
             }
             Text(
                 text = stateTitle,
@@ -160,87 +264,165 @@ fun HomeScreen(
                 color = mutedBgColor,
             )
 
-            // Connected Status Pills
-            if (isConnected) {
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
+            Spacer(Modifier.height(16.dp))
+
+            // Live Speed & Total Data Card (Download / Upload speed + total received / sent)
+            val downSpeed = if (isConnected) status.proxy.rateIn else 0L
+            val upSpeed = if (isConnected) status.proxy.rateOut else 0L
+            val totalDown = maxOf(usage.vpnDown, status.proxy.bytesIn)
+            val totalUp = maxOf(usage.vpnUp, status.proxy.bytesOut)
+
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = cardBg,
+                border = BorderStroke(1.dp, cardBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    val latency = status.lastTest?.latencyMs ?: status.proxy.locationLatencyMs
-                    val pillColor = if (latency > 0) delayColor(latency, status.proxy.viaWarp) else accentColor
-                    Surface(
-                        onClick = onTestConnection,
-                        shape = RoundedCornerShape(999.dp),
-                        color = pillColor.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, pillColor.copy(alpha = 0.3f)),
-                        modifier = Modifier
-                            .heightIn(min = 36.dp)
-                            .testTag("delay_pill_button"),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        TelemetryMetric(
+                            icon = Icons.Rounded.South,
+                            tint = DownloadColor,
+                            label = stringResource(R.string.usage_down),
+                            speedValue = Formatters.formatRate(downSpeed),
+                            totalValue = "${stringResource(R.string.usage_total)}: ${Formatters.formatBytes(totalDown)}",
+                            onBg = onBgColor,
+                            muted = mutedBgColor,
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        VerticalDivider(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .padding(horizontal = 10.dp),
+                            color = cardBorder,
+                        )
+
+                        TelemetryMetric(
+                            icon = Icons.Rounded.North,
+                            tint = UploadColor,
+                            label = stringResource(R.string.usage_up),
+                            speedValue = Formatters.formatRate(upSpeed),
+                            totalValue = "${stringResource(R.string.usage_total)}: ${Formatters.formatBytes(totalUp)}",
+                            onBg = onBgColor,
+                            muted = mutedBgColor,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    if (isConnected) {
+                        val latency = status.lastTest?.latencyMs ?: status.proxy.locationLatencyMs
+                        val pillColor = if (latency > 0) delayColor(latency, status.proxy.viaWarp) else accentColor
+                        HorizontalDivider(color = cardBorder.copy(alpha = 0.7f))
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            if (testingConnection) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = pillColor,
-                                )
-                                Text(
-                                    text = stringResource(R.string.testing),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = pillColor,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Speed,
-                                    contentDescription = null,
-                                    tint = pillColor,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = if (latency > 0) {
-                                        stringResource(R.string.milliseconds, latency)
+                            Text(
+                                text = stringResource(R.string.test_connection),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = mutedBgColor,
+                            )
+                            Surface(
+                                onClick = onTestConnection,
+                                shape = RoundedCornerShape(12.dp),
+                                color = pillColor.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, pillColor.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("delay_pill_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (testingConnection) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = pillColor,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.testing),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = pillColor,
+                                        )
                                     } else {
-                                        stringResource(R.string.test_connection)
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = pillColor,
-                                )
+                                        Icon(
+                                            imageVector = Icons.Rounded.Speed,
+                                            contentDescription = stringResource(R.string.test_connection),
+                                            tint = pillColor,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = if (latency > 0) {
+                                                stringResource(R.string.milliseconds, latency)
+                                            } else {
+                                                stringResource(R.string.test_connection)
+                                            },
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontFamily = if (latency > 0) MonoFontFamily else MaterialTheme.typography.labelMedium.fontFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = pillColor,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+                }
+            }
 
-                    if (appSettings.showPublicIp && !status.exit?.ip.isNullOrEmpty()) {
-                        val ip = status.exit!!.ip
-                        Surface(
-                            onClick = { clipboard.setText(AnnotatedString(ip)) },
-                            shape = RoundedCornerShape(999.dp),
-                            color = (if (darkTheme) Color.White else MaterialTheme.colorScheme.surfaceVariant).copy(alpha = if (darkTheme) 0.1f else 0.7f),
-                            modifier = Modifier.heightIn(min = 36.dp),
+            if (isConnected) {
+
+                // Public Exit IP pill
+                if (appSettings.showPublicIp && !status.exit?.ip.isNullOrEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    val ip = status.exit!!.ip
+                    Surface(
+                        onClick = { clipboard.setText(AnnotatedString(ip)) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = cardBg,
+                        border = BorderStroke(1.dp, cardBorder),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Public,
-                                    contentDescription = stringResource(R.string.public_ip),
-                                    tint = mutedBgColor,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = ip,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = onBgColor,
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Public,
+                                contentDescription = stringResource(R.string.public_ip),
+                                tint = accentColor,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = Formatters.ltr(ip),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = onBgColor,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = stringResource(R.string.ui_tap_to_copy),
+                                tint = mutedBgColor,
+                                modifier = Modifier.size(14.dp),
+                            )
                         }
                     }
                 }
@@ -317,6 +499,12 @@ fun HomeScreen(
                         }
                     },
                 )
+            } else if (status.totalAccounts == 0) {
+                Spacer(Modifier.height(16.dp))
+                QuickSetupCard(
+                    darkTheme = darkTheme,
+                    onClick = onOpenAccounts,
+                )
             }
 
             // Optional Quick VPN Mode Switch
@@ -325,7 +513,8 @@ fun HomeScreen(
                 QuickModeSwitcher(
                     appRouting = appRouting,
                     proxyListen = status.proxy.listen,
-                    darkTheme = darkTheme,
+                    cardBg = cardBg,
+                    cardBorder = cardBorder,
                     onAllApps = onSetAllApps,
                     onSelectedApps = onSetSelectedApps,
                     onProxy = onSetProxyMode,
@@ -346,26 +535,153 @@ fun HomeScreen(
                 )
             }
 
-            Spacer(Modifier.height(22.dp))
-
-            // Location Card
-            HomeLocationCard(
-                status = status,
-                connected = isConnected,
-                darkTheme = darkTheme,
-                onClick = onOpenServers,
-            )
-
-            Spacer(Modifier.height(12.dp))
-
-            // Data Used Card
-            HomeQuotaCard(
-                status = status,
-                darkTheme = darkTheme,
-                onClick = onOpenAccounts,
-            )
-
             Spacer(Modifier.height(16.dp))
+
+            // Vertical Full-Width Cards: Server on TOP, Active Account BELOW
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                HomeLocationBentoCard(
+                    status = status,
+                    connected = isConnected,
+                    cardBg = cardBg,
+                    cardBorder = cardBorder,
+                    onBg = onBgColor,
+                    muted = mutedBgColor,
+                    onClick = onOpenServers,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                HomeQuotaBentoCard(
+                    status = status,
+                    cardBg = cardBg,
+                    cardBorder = cardBorder,
+                    onBg = onBgColor,
+                    muted = mutedBgColor,
+                    onClick = onOpenAccounts,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun TelemetryMetric(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    label: String,
+    speedValue: String,
+    totalValue: String,
+    onBg: Color,
+    muted: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = tint.copy(alpha = 0.14f),
+            modifier = Modifier.size(34.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = speedValue,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontFamily = MonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                ),
+                color = onBg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = totalValue,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.sp,
+                ),
+                color = muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickSetupCard(
+    darkTheme: Boolean,
+    onClick: () -> Unit,
+) {
+    val accent = if (darkTheme) MidnightPalette.Idle else BrandIndigo
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = accent.copy(alpha = if (darkTheme) 0.16f else 0.1f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = accent,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.PersonAdd,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.ui_quick_setup_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.ui_quick_setup_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = stringResource(R.string.ui_setup_account_cta),
+                tint = accent,
+            )
         }
     }
 }
@@ -383,26 +699,37 @@ private fun PowerOrb(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = LinearEasing),
+            animation = tween(1200, easing = LinearEasing),
         ),
         label = "spinAngle",
     )
+    val pulseScale by infiniteTransition.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.04f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulseScale",
+    )
 
     Box(
-        modifier = Modifier.size(210.dp),
+        modifier = Modifier.size(204.dp),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val contourRadii = listOf(size.minDimension * 0.37f, size.minDimension * 0.43f, size.minDimension * 0.48f)
+            val factor = if (connected) pulseScale else 1f
             contourRadii.forEachIndexed { idx, baseR ->
+                val scaledR = baseR * (1f + (factor - 1f) * (1f + idx * 0.25f))
                 val path = Path()
                 val steps = 72
-                val amp = baseR * 0.028f
+                val amp = scaledR * 0.024f
                 val lobes = 5 + idx
                 for (i in 0..steps) {
                     val theta = (i.toDouble() / steps) * 2.0 * PI
-                    val r = baseR + amp * sin(theta * lobes + idx).toFloat()
+                    val r = scaledR + amp * sin(theta * lobes + idx).toFloat()
                     val x = center.x + r * cos(theta).toFloat()
                     val y = center.y + r * sin(theta).toFloat()
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
@@ -410,7 +737,7 @@ private fun PowerOrb(
                 path.close()
                 drawPath(
                     path = path,
-                    color = accentColor.copy(alpha = (0.24f - idx * 0.06f).coerceAtLeast(0.05f)),
+                    color = accentColor.copy(alpha = (0.28f - idx * 0.07f).coerceAtLeast(0.05f)),
                     style = Stroke(width = 1.4.dp.toPx()),
                 )
             }
@@ -436,10 +763,10 @@ private fun PowerOrb(
             }
         }
 
-        val discTop = accentColor.copy(alpha = if (darkTheme) 0.95f else 0.92f)
+        val discTop = accentColor.copy(alpha = if (darkTheme) 0.98f else 0.94f)
         val discBottom = Color(
-            red = (accentColor.red * 0.68f).coerceIn(0f, 1f),
-            green = (accentColor.green * 0.68f).coerceIn(0f, 1f),
+            red = (accentColor.red * 0.58f).coerceIn(0f, 1f),
+            green = (accentColor.green * 0.60f).coerceIn(0f, 1f),
             blue = (accentColor.blue * 0.78f).coerceIn(0f, 1f),
             alpha = 1f,
         )
@@ -448,9 +775,10 @@ private fun PowerOrb(
             onClick = onClick,
             shape = CircleShape,
             color = Color.Transparent,
-            shadowElevation = if (connected) 14.dp else 8.dp,
+            border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.25f)),
+            shadowElevation = if (connected) 18.dp else 10.dp,
             modifier = Modifier
-                .size(134.dp)
+                .size(132.dp)
                 .testTag("power_orb_button"),
         ) {
             Box(
@@ -465,7 +793,7 @@ private fun PowerOrb(
                         if (connected) R.string.tap_to_disconnect_phone else R.string.tap_to_connect_phone,
                     ),
                     tint = Color.White,
-                    modifier = Modifier.size(54.dp),
+                    modifier = Modifier.size(52.dp),
                 )
             }
         }
@@ -481,9 +809,9 @@ private fun HomeAlertCard(
     onAction: (() -> Unit)? = null,
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = color.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.28f)),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.3f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -513,7 +841,8 @@ private fun HomeAlertCard(
 private fun QuickModeSwitcher(
     appRouting: AppRoutingConfig,
     proxyListen: String,
-    darkTheme: Boolean,
+    cardBg: Color,
+    cardBorder: Color,
     onAllApps: () -> Unit,
     onSelectedApps: () -> Unit,
     onProxy: () -> Unit,
@@ -524,7 +853,6 @@ private fun QuickModeSwitcher(
         appRouting.routingEnabled && appRouting.onlyChosen -> "selected"
         else -> "all"
     }
-    val containerColor = if (darkTheme) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -532,8 +860,9 @@ private fun QuickModeSwitcher(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = containerColor,
+            shape = RoundedCornerShape(16.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, cardBorder),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(modifier = Modifier.padding(4.dp)) {
@@ -545,7 +874,7 @@ private fun QuickModeSwitcher(
                     val selected = activeKey == key
                     Surface(
                         onClick = action,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
                         modifier = Modifier
                             .weight(1f)
@@ -555,7 +884,7 @@ private fun QuickModeSwitcher(
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
@@ -578,7 +907,7 @@ private fun QuickModeSwitcher(
         } else if (activeKey == "proxy") {
             Text(
                 text = "${stringResource(R.string.mode_proxy_only)} · ${Formatters.ltr(proxyListen)}",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -586,11 +915,15 @@ private fun QuickModeSwitcher(
 }
 
 @Composable
-private fun HomeLocationCard(
+private fun HomeLocationBentoCard(
     status: CoreStatus,
     connected: Boolean,
-    darkTheme: Boolean,
+    cardBg: Color,
+    cardBorder: Color,
+    onBg: Color,
+    muted: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val flagCode: String
     val name: String
@@ -641,61 +974,65 @@ private fun HomeLocationCard(
         }
     }
 
-    val cardColor = if (darkTheme) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface
-    val borderColor = if (darkTheme) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.outlineVariant
-
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color = cardColor,
-        border = BorderStroke(1.dp, borderColor),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 68.dp)
+        shape = RoundedCornerShape(20.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, cardBorder),
+        modifier = modifier
+            .heightIn(min = 76.dp)
             .testTag("location_card"),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             CountryFlag(code = flagCode, width = 38.dp)
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = caption,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (darkTheme) MidnightPalette.Muted else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = name,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (darkTheme) Color.White else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    fontWeight = FontWeight.Bold,
+                    color = onBg,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = if (darkTheme) MidnightPalette.Muted else MaterialTheme.colorScheme.onSurfaceVariant,
+                contentDescription = stringResource(R.string.nav_servers),
+                tint = muted,
+                modifier = Modifier.size(22.dp),
             )
         }
     }
 }
 
 @Composable
-private fun HomeQuotaCard(
+private fun HomeQuotaBentoCard(
     status: CoreStatus,
-    darkTheme: Boolean,
+    cardBg: Color,
+    cardBorder: Color,
+    onBg: Color,
+    muted: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val account = status.activeAccount
     val quota = account?.quota
-    val cardColor = if (darkTheme) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface
-    val borderColor = if (darkTheme) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.outlineVariant
-    val onBg = if (darkTheme) Color.White else MaterialTheme.colorScheme.onSurface
-    val muted = if (darkTheme) MidnightPalette.Muted else MaterialTheme.colorScheme.onSurfaceVariant
 
     val fraction = quota?.fraction ?: 0f
     val ringColor = when {
@@ -707,27 +1044,28 @@ private fun HomeQuotaCard(
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color = cardColor,
-        border = BorderStroke(1.dp, borderColor),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 68.dp)
+        shape = RoundedCornerShape(20.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, cardBorder),
+        modifier = modifier
+            .heightIn(min = 76.dp)
             .testTag("data_used_card"),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Box(
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(40.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val stroke = 4.dp.toPx()
+                    val stroke = 3.5.dp.toPx()
                     drawArc(
-                        color = ringColor.copy(alpha = 0.18f),
+                        color = ringColor.copy(alpha = 0.2f),
                         startAngle = 0f,
                         sweepAngle = 360f,
                         useCenter = false,
@@ -737,7 +1075,7 @@ private fun HomeQuotaCard(
                         drawArc(
                             color = ringColor,
                             startAngle = -90f,
-                            sweepAngle = (fraction * 360f).coerceIn(4f, 360f),
+                            sweepAngle = (fraction * 360f).coerceIn(6f, 360f),
                             useCenter = false,
                             style = Stroke(width = stroke, cap = StrokeCap.Round),
                         )
@@ -745,15 +1083,20 @@ private fun HomeQuotaCard(
                 }
                 Text(
                     text = if (account == null) "—" else if (quota?.unlimited == true) "∞" else "${quota?.percent ?: 0}%",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = MonoFontFamily,
+                        fontSize = 11.sp,
+                    ),
                     fontWeight = FontWeight.Bold,
                     color = onBg,
                 )
             }
-
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
-                    text = account?.let { Formatters.maskEmail(it.email) }
+                    text = account?.let { "${stringResource(R.string.active_account)} · ${Formatters.maskEmail(it.email)}" }
                         ?: stringResource(R.string.no_active_account),
                     style = MaterialTheme.typography.labelSmall,
                     color = muted,
@@ -773,17 +1116,17 @@ private fun HomeQuotaCard(
                 Text(
                     text = mainText,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     color = onBg,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
+                contentDescription = stringResource(R.string.nav_accounts),
                 tint = muted,
+                modifier = Modifier.size(22.dp),
             )
         }
     }

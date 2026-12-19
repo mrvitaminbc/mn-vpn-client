@@ -1,5 +1,6 @@
 package com.arman.firefoxvpn.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,6 +84,7 @@ fun SettingsScreen(
     }
 
     val resetDoneText = stringResource(R.string.reset_settings_done)
+    val scheme = MaterialTheme.colorScheme
 
     val warpSub = when (coreSettings.warpModeKey) {
         "only" -> stringResource(R.string.warp_mode_only)
@@ -285,7 +287,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             )
 
-            OutlinedTextField(
+            TextField(
                 value = search,
                 onValueChange = { search = it },
                 placeholder = { Text(stringResource(R.string.search)) },
@@ -298,6 +300,13 @@ fun SettingsScreen(
                     }
                 },
                 singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = scheme.surfaceContainerHigh,
+                    unfocusedContainerColor = scheme.surfaceContainerLow,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("settings_search_input"),
@@ -319,13 +328,13 @@ fun SettingsScreen(
                     ) {
                         Text(
                             text = stringResource(R.string.settings_no_match),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = scheme.onSurfaceVariant,
                         )
                     }
                 } else {
                     SettingsGroupCard {
                         hits.forEachIndexed { idx, entry ->
-                            if (idx > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            if (idx > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                             SettingsRow(
                                 icon = entry.icon,
                                 title = entry.title,
@@ -347,7 +356,7 @@ fun SettingsScreen(
                         onClick = { onOpenSection(SettingsSection.GENERAL) },
                         testTag = "settings_general_row",
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsRow(
                         icon = Icons.Rounded.Public,
                         title = stringResource(R.string.nav_servers),
@@ -355,7 +364,7 @@ fun SettingsScreen(
                         onClick = onOpenServers,
                         testTag = "settings_servers_row",
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsRow(
                         icon = Icons.Rounded.Person,
                         title = stringResource(R.string.nav_accounts),
@@ -375,7 +384,7 @@ fun SettingsScreen(
                         onClick = { onOpenSection(SettingsSection.CONNECTION) },
                         testTag = "settings_connection_row",
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsRow(
                         icon = Icons.Rounded.AltRoute,
                         title = stringResource(R.string.section_routing),
@@ -383,7 +392,7 @@ fun SettingsScreen(
                         onClick = { onOpenSection(SettingsSection.ROUTING) },
                         testTag = "settings_routing_row",
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsRow(
                         icon = Icons.Rounded.Dns,
                         title = stringResource(R.string.section_dns),
@@ -393,7 +402,7 @@ fun SettingsScreen(
                     )
                 }
 
-                // If Mozilla is blocked group
+                // Bypass group
                 SettingsSectionHeader(stringResource(R.string.section_bypass))
                 SettingsGroupCard {
                     SettingsRow(
@@ -404,7 +413,7 @@ fun SettingsScreen(
                         onClick = { onOpenSection(SettingsSection.WARP) },
                         testTag = "settings_warp_row",
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsRow(
                         icon = Icons.Rounded.SwapCalls,
                         title = stringResource(R.string.api_relay),
@@ -412,7 +421,7 @@ fun SettingsScreen(
                         onClick = { onOpenSection(SettingsSection.RELAY) },
                         testTag = "settings_relay_row",
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsRow(
                         icon = Icons.Rounded.Splitscreen,
                         title = stringResource(R.string.tls_fragment),
@@ -420,7 +429,7 @@ fun SettingsScreen(
                         onClick = { onOpenSection(SettingsSection.TLS_FRAGMENT) },
                         testTag = "settings_tls_row",
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsRow(
                         icon = Icons.Rounded.Hub,
                         title = stringResource(R.string.upstream_proxy),
@@ -440,7 +449,7 @@ fun SettingsScreen(
                         onClick = { onOpenSection(SettingsSection.DATA_USAGE) },
                         testTag = "settings_data_usage_row",
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsRow(
                         icon = Icons.Rounded.ReceiptLong,
                         title = stringResource(R.string.nav_logs),
@@ -448,7 +457,7 @@ fun SettingsScreen(
                         onClick = onOpenLogs,
                         testTag = "settings_logs_row",
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsRow(
                         icon = Icons.Rounded.Info,
                         title = stringResource(R.string.nav_about),
@@ -457,11 +466,11 @@ fun SettingsScreen(
                         } else {
                             "v${status.version}"
                         },
-                        accent = if (updateState.availableVersion != null) MaterialTheme.colorScheme.primary else null,
+                        accent = if (updateState.availableVersion != null) scheme.primary else null,
                         onClick = { onOpenSection(SettingsSection.ABOUT) },
                         testTag = "settings_about_row",
                     )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsRow(
                         icon = Icons.Rounded.RestartAlt,
                         title = stringResource(R.string.reset_settings),
@@ -517,8 +526,9 @@ internal fun SettingsSectionHeader(title: String) {
 @Composable
 internal fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(content = content)
@@ -534,12 +544,14 @@ internal fun SettingsRow(
     onClick: () -> Unit,
     testTag: String = "",
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val tint = accent ?: scheme.primary
     Surface(
         onClick = onClick,
         color = Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = 60.dp)
             .let { if (testTag.isNotEmpty()) it.testTag(testTag) else it },
     ) {
         Row(
@@ -547,30 +559,39 @@ internal fun SettingsRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent ?: MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = tint.copy(alpha = 0.13f),
+                modifier = Modifier.size(38.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = accent ?: MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent ?: scheme.onSurface,
                 )
                 if (subtitle.isNotEmpty()) {
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = scheme.onSurfaceVariant,
                     )
                 }
             }
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = scheme.onSurfaceVariant,
             )
         }
     }

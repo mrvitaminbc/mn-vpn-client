@@ -1,5 +1,6 @@
 package com.arman.firefoxvpn.ui.screens
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -9,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.arman.firefoxvpn.R
 import com.arman.firefoxvpn.model.*
 import com.arman.firefoxvpn.ui.components.StatusPill
+import com.arman.firefoxvpn.ui.theme.MonoFontFamily
 import com.arman.firefoxvpn.ui.theme.StatusColors
 import com.arman.firefoxvpn.ui.util.Formatters
 
@@ -120,7 +123,12 @@ fun AccountsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.nav_accounts)) },
+                title = {
+                    Text(
+                        text = stringResource(R.string.nav_accounts),
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("accounts_back_button")) {
                         Icon(
@@ -160,6 +168,7 @@ fun AccountsScreen(
                 onClick = { startAdd() },
                 icon = { Icon(Icons.Rounded.PersonAdd, contentDescription = null) },
                 text = { Text(stringResource(R.string.add_account)) },
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.testTag("add_account_fab"),
             )
         },
@@ -175,128 +184,150 @@ fun AccountsScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 680.dp),
+                    .widthIn(max = 680.dp)
+                    .align(Alignment.CenterHorizontally),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-            item {
-                val threshold = coreSettings.accountsSwitchThresholdPercent
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.accounts_guide, "50 GB"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (accounts.size > 1) {
-                            Text(
-                                text = stringResource(R.string.accounts_order_note, threshold),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (accounts.isEmpty()) {
                 item {
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    val threshold = coreSettings.accountsSwitchThresholdPercent
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ManageAccounts,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(40.dp),
-                            )
                             Text(
-                                text = stringResource(R.string.no_accounts),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = stringResource(R.string.no_accounts_hint),
+                                text = stringResource(R.string.accounts_guide, "50 GB"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Button(
-                                onClick = { startAdd() },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Text(stringResource(R.string.add_account))
+                            if (accounts.size > 1) {
+                                Text(
+                                    text = stringResource(R.string.accounts_order_note, threshold),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
                             }
                         }
                     }
                 }
-            } else {
-                itemsIndexed(accounts, key = { _, a -> a.id }) { index, acc ->
-                    AccountCard(
-                        account = acc,
-                        index = index,
-                        total = accounts.size,
-                        thresholdPercent = coreSettings.accountsSwitchThresholdPercent,
-                        onSetEnabled = { onSetEnabled(acc.id, it) },
-                        onActivate = { onActivate(acc.id) },
-                        onMoveUp = { onMove(acc.id, -1) },
-                        onMoveDown = { onMove(acc.id, 1) },
-                        onRefreshQuota = { onRefreshQuota(acc.id) },
-                        onSignInAgain = { startAdd(acc.email) },
-                        onRemove = { confirmRemoveAccount = acc },
-                    )
-                }
-            }
 
-            item {
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.create_account_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = stringResource(R.string.create_account_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://accounts.firefox.com/")),
-                                    )
-                                }
-                            },
+                if (accounts.isEmpty()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = stringResource(R.string.create_account_button),
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.size(56.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ManageAccounts,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = stringResource(R.string.no_accounts),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = stringResource(R.string.no_accounts_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Button(
+                                    onClick = { startAdd() },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(stringResource(R.string.add_account))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    itemsIndexed(accounts, key = { _, a -> a.id }) { index, acc ->
+                        AccountCard(
+                            account = acc,
+                            index = index,
+                            total = accounts.size,
+                            thresholdPercent = coreSettings.accountsSwitchThresholdPercent,
+                            onSetEnabled = { onSetEnabled(acc.id, it) },
+                            onActivate = { onActivate(acc.id) },
+                            onMoveUp = { onMove(acc.id, -1) },
+                            onMoveDown = { onMove(acc.id, 1) },
+                            onRefreshQuota = { onRefreshQuota(acc.id) },
+                            onSignInAgain = { startAdd(acc.email) },
+                            onRemove = { confirmRemoveAccount = acc },
+                        )
+                    }
+                }
+
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.create_account_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = stringResource(R.string.create_account_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://accounts.firefox.com/")).apply {
+                                            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = stringResource(R.string.create_account_button),
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
         }
     }
 
@@ -310,6 +341,10 @@ fun AccountsScreen(
             },
             onSubmit = onSubmitCredentials,
             onSubmitCode = onSubmitVerificationCode,
+            onSwitchToBrowser = { currentEmail ->
+                showSignInDialog = false
+                onOpenBrowserSignIn(currentEmail)
+            },
         )
     }
 
@@ -413,20 +448,39 @@ private fun AccountCard(
         else -> stringResource(R.string.status_ready) to scheme.primary
     }
 
-    ElevatedCard(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("account_card_${account.email}"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = if (account.active) scheme.primaryContainer.copy(alpha = 0.22f) else scheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = if (account.active) 1.5.dp else 1.dp,
+            color = if (account.active) scheme.primary.copy(alpha = 0.65f) else scheme.outlineVariant.copy(alpha = 0.45f),
+        ),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Surface(
+                    shape = CircleShape,
+                    color = statusColor.copy(alpha = 0.16f),
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = account.email.firstOrNull()?.uppercase() ?: "?",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = statusColor,
+                        )
+                    }
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = account.email,
@@ -446,7 +500,7 @@ private fun AccountCard(
             // Quota Progress + Threshold Marker
             val quota = account.quota
             if (!quota.unlimited) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -486,7 +540,7 @@ private fun AccountCard(
                                 Formatters.formatBytes(quota.usedBytes),
                                 Formatters.formatBytes(quota.limitBytes),
                             ),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                             color = scheme.onSurfaceVariant,
                         )
                         quota.resetAtMs?.let { reset ->
@@ -557,6 +611,7 @@ private fun SignInDialog(
     onDismiss: () -> Unit,
     onSubmit: (email: String, password: String) -> Unit,
     onSubmitCode: (code: String) -> Unit,
+    onSwitchToBrowser: (email: String) -> Unit,
 ) {
     var email by remember(initialEmail) { mutableStateOf(initialEmail) }
     var password by remember { mutableStateOf("") }
@@ -572,7 +627,7 @@ private fun SignInDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.sign_in_title)) },
+        title = { Text(stringResource(R.string.sign_in_title), fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when {
@@ -656,6 +711,14 @@ private fun SignInDialog(
                                 .fillMaxWidth()
                                 .testTag("signin_password_input"),
                         )
+                        TextButton(
+                            onClick = { onSwitchToBrowser(email) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.ui_switch_browser_signin))
+                        }
                     }
                 }
                 if (state.message.isNotEmpty()) {

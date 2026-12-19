@@ -543,4 +543,14 @@
     <string name="reset_settings_text">Are you sure you want to go back to the default settings?</string>
     <string name="reset">Reset</string>
     <string name="reset_settings_done">Settings reset</string>
+
+    <!-- Modern UI Strings -->
+    <string name="ui_protocol_h2">HTTP/2 MUX</string>
+    <string name="ui_uptime">Uptime</string>
+    <string name="ui_quick_setup_title">Add your Firefox Account</string>
+    <string name="ui_quick_setup_body">Sign in with a Firefox Account to connect to Mozilla edge servers and start browsing securely.</string>
+    <string name="ui_setup_account_cta">Sign in now</string>
+    <string name="ui_welcome_subtitle">Fast Mozilla edge tunneling with HTTP/2 multiplexing and smart split routing.</string>
+    <string name="ui_switch_browser_signin">Use browser sign-in instead</string>
+    <string name="ui_tap_to_copy">Tap to copy</string>
 </resources>

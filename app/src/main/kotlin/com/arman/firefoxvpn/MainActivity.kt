@@ -3,20 +3,28 @@ package com.arman.firefoxvpn
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.content.res.AssetManager
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -35,16 +45,16 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.arman.firefoxvpn.ui.screens.*
-import com.arman.firefoxvpn.ui.theme.ArmanVpnTheme
+import com.arman.firefoxvpn.ui.theme.FxVpnTheme
 import kotlinx.serialization.Serializable
 import java.util.Locale
 
 @Serializable
 private sealed interface AppRoute {
     @Serializable data object Home : AppRoute
-    @Serializable data object Settings : AppRoute
     @Serializable data object Servers : AppRoute
     @Serializable data object Accounts : AppRoute
+    @Serializable data object Settings : AppRoute
     @Serializable data object Logs : AppRoute
     @Serializable data object BypassApps : AppRoute
     @Serializable data class SettingsDetail(val section: String) : AppRoute
@@ -57,13 +67,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val vm: MainViewModel = viewModel()
-            ArmanVpnApp(vm = vm)
+            FxVpnApp(vm = vm)
         }
     }
 }
 
 @Composable
-private fun ArmanVpnApp(vm: MainViewModel) {
+private fun FxVpnApp(vm: MainViewModel) {
     val context = LocalContext.current
     val status by vm.status.collectAsStateWithLifecycle()
     val coreSettings by vm.coreSettings.collectAsStateWithLifecycle()
@@ -129,16 +139,23 @@ private fun ArmanVpnApp(vm: MainViewModel) {
     val localizedContext = remember(context, langCode) {
         if (langCode.isEmpty()) context else context.withAppLocale(langCode)
     }
+    val registryOwner = remember(context) { context.findActivityResultRegistryOwner() }
 
-    CompositionLocalProvider(
-        LocalContext provides localizedContext,
-        LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-    ) {
-        ArmanVpnTheme(darkTheme = darkTheme, isRtlFont = isRtl) {
+    val providedLocals = buildList {
+        add(LocalContext provides localizedContext)
+        add(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr)
+        if (registryOwner != null) {
+            add(LocalActivityResultRegistryOwner provides registryOwner)
+        }
+    }
+
+    CompositionLocalProvider(*providedLocals.toTypedArray()) {
+        FxVpnTheme(darkTheme = darkTheme, isRtlFont = isRtl) {
             if (!appSettings.welcomeDone) {
                 WelcomeScreen(
                     initialLanguage = appSettings.language,
                     suggestedRegion = firstRunSuggestedRegion,
+                    darkTheme = darkTheme,
                     onStart = { lang, region -> vm.completeWelcome(lang, region) },
                 )
             } else {
@@ -169,6 +186,20 @@ private fun ArmanVpnApp(vm: MainViewModel) {
     }
 }
 
+private data class NavTabItem(
+    val route: AppRoute,
+    val suffix: String,
+    val labelRes: Int,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+)
+
+private val topLevelTabs = listOf(
+    NavTabItem(AppRoute.Home, "Home", R.string.nav_home, Icons.Rounded.Home),
+    NavTabItem(AppRoute.Servers, "Servers", R.string.nav_servers, Icons.Rounded.Public),
+    NavTabItem(AppRoute.Accounts, "Accounts", R.string.nav_accounts, Icons.Rounded.Person),
+    NavTabItem(AppRoute.Settings, "Settings", R.string.nav_settings, Icons.Rounded.Settings),
+)
+
 @Composable
 private fun MainNavHost(
     vm: MainViewModel,
@@ -195,38 +226,43 @@ private fun MainNavHost(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route.orEmpty()
-    val isTopLevel = currentRoute.endsWith("Home") || currentRoute.endsWith("Settings") || currentRoute.isEmpty()
-    val isHomeSelected = currentRoute.endsWith("Home") || currentRoute.isEmpty()
+    val isTopLevel = currentRoute.isEmpty() || topLevelTabs.any { currentRoute.endsWith(it.suffix) }
+
+    fun navigateTopLevel(route: AppRoute) {
+        navController.navigate(route) {
+            launchSingleTop = true
+            popUpTo(AppRoute.Home) { inclusive = false }
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 700.dp
 
         Row(modifier = Modifier.fillMaxSize()) {
             if (useRail && isTopLevel) {
-                NavigationRail {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
                     Spacer(Modifier.height(16.dp))
-                    NavigationRailItem(
-                        selected = isHomeSelected,
-                        onClick = {
-                            navController.navigate(AppRoute.Home) {
-                                launchSingleTop = true
-                                popUpTo(AppRoute.Home) { inclusive = false }
-                            }
-                        },
-                        icon = { Icon(Icons.Rounded.Home, contentDescription = stringResource(R.string.nav_home)) },
-                        label = { Text(stringResource(R.string.nav_home)) },
-                    )
-                    NavigationRailItem(
-                        selected = currentRoute.endsWith("Settings"),
-                        onClick = {
-                            navController.navigate(AppRoute.Settings) {
-                                launchSingleTop = true
-                                popUpTo(AppRoute.Home) { inclusive = false }
-                            }
-                        },
-                        icon = { Icon(Icons.Rounded.Settings, contentDescription = stringResource(R.string.nav_settings)) },
-                        label = { Text(stringResource(R.string.nav_settings)) },
-                    )
+                    for (tab in topLevelTabs) {
+                        val selected = if (tab.suffix == "Home") {
+                            currentRoute.endsWith("Home") || currentRoute.isEmpty()
+                        } else {
+                            currentRoute.endsWith(tab.suffix)
+                        }
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { navigateTopLevel(tab.route) },
+                            icon = { Icon(tab.icon, contentDescription = stringResource(tab.labelRes)) },
+                            label = {
+                                Text(
+                                    text = stringResource(tab.labelRes),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
                 }
             }
 
@@ -234,29 +270,41 @@ private fun MainNavHost(
                 contentWindowInsets = WindowInsets.safeDrawing,
                 bottomBar = {
                     if (!useRail && isTopLevel) {
-                        NavigationBar {
-                            NavigationBarItem(
-                                selected = isHomeSelected,
-                                onClick = {
-                                    navController.navigate(AppRoute.Home) {
-                                        launchSingleTop = true
-                                        popUpTo(AppRoute.Home) { inclusive = false }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        ) {
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                tonalElevation = 0.dp,
+                                windowInsets = WindowInsets.navigationBars,
+                            ) {
+                                for (tab in topLevelTabs) {
+                                    val selected = if (tab.suffix == "Home") {
+                                        currentRoute.endsWith("Home") || currentRoute.isEmpty()
+                                    } else {
+                                        currentRoute.endsWith(tab.suffix)
                                     }
-                                },
-                                icon = { Icon(Icons.Rounded.Home, contentDescription = stringResource(R.string.nav_home)) },
-                                label = { Text(stringResource(R.string.nav_home)) },
-                            )
-                            NavigationBarItem(
-                                selected = currentRoute.endsWith("Settings"),
-                                onClick = {
-                                    navController.navigate(AppRoute.Settings) {
-                                        launchSingleTop = true
-                                        popUpTo(AppRoute.Home) { inclusive = false }
-                                    }
-                                },
-                                icon = { Icon(Icons.Rounded.Settings, contentDescription = stringResource(R.string.nav_settings)) },
-                                label = { Text(stringResource(R.string.nav_settings)) },
-                            )
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { navigateTopLevel(tab.route) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = tab.icon,
+                                                contentDescription = stringResource(tab.labelRes),
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = stringResource(tab.labelRes),
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 },
@@ -269,6 +317,7 @@ private fun MainNavHost(
                     composable<AppRoute.Home> {
                         HomeScreen(
                             status = status,
+                            usage = usage,
                             appSettings = appSettings,
                             appRouting = appRouting,
                             networkAvailable = networkAvailable,
@@ -278,8 +327,8 @@ private fun MainNavHost(
                             onTogglePower = vm::togglePower,
                             onRestartProxy = vm::restartProxy,
                             onTestConnection = vm::runConnectionTest,
-                            onOpenServers = { navController.navigate(AppRoute.Servers) },
-                            onOpenAccounts = { navController.navigate(AppRoute.Accounts) },
+                            onOpenServers = { navigateTopLevel(AppRoute.Servers) },
+                            onOpenAccounts = { navigateTopLevel(AppRoute.Accounts) },
                             onSelectRecommended = { vm.selectLocation("", "") },
                             onSetAllApps = vm::setAllAppsMode,
                             onSetSelectedApps = vm::onlySelectedApps,
@@ -300,8 +349,8 @@ private fun MainNavHost(
                             onOpenSection = { section ->
                                 navController.navigate(AppRoute.SettingsDetail(section.name))
                             },
-                            onOpenServers = { navController.navigate(AppRoute.Servers) },
-                            onOpenAccounts = { navController.navigate(AppRoute.Accounts) },
+                            onOpenServers = { navigateTopLevel(AppRoute.Servers) },
+                            onOpenAccounts = { navigateTopLevel(AppRoute.Accounts) },
                             onOpenLogs = { navController.navigate(AppRoute.Logs) },
                             onOpenBypassApps = { navController.navigate(AppRoute.BypassApps) },
                             onResetSettings = vm::resetConnectionSettings,
@@ -471,11 +520,22 @@ private fun MainNavHost(
     }
 }
 
+private tailrec fun Context.findActivityResultRegistryOwner(): ActivityResultRegistryOwner? =
+    when (this) {
+        is ActivityResultRegistryOwner -> this
+        is ContextWrapper -> baseContext?.findActivityResultRegistryOwner()
+        else -> null
+    }
+
 private fun Context.withAppLocale(code: String): Context {
     val parts = code.split("_")
     val locale = if (parts.size >= 2) Locale(parts[0], parts[1]) else Locale(parts[0])
     val config = Configuration(resources.configuration)
     config.setLocale(locale)
     config.setLayoutDirection(locale)
-    return createConfigurationContext(config)
+    val resContext = createConfigurationContext(config)
+    return object : ContextWrapper(this) {
+        override fun getResources(): Resources = resContext.resources
+        override fun getAssets(): AssetManager = resContext.assets
+    }
 }

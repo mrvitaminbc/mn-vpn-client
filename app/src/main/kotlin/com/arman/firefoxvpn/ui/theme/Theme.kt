@@ -16,39 +16,54 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arman.firefoxvpn.R
 
-val BrandIndigo = Color(0xFF5B5BD6)
+val BrandIndigo = Color(0xFF6366F1)
+val FoxEmber = Color(0xFFFF6B35)
 val WarpOrange = Color(0xFFF38020)
-val DownloadColor = Color(0xFF00A3A8)
-val UploadColor = Color(0xFF9CAF00)
+val DownloadColor = Color(0xFF00C2B8)
+val UploadColor = Color(0xFF84CC16)
 
 object StatusColors {
-    val Good = Color(0xFF22A06B)
-    val Busy = Color(0xFFE2A400)
-    val Bad = Color(0xFFE5484D)
-    val Idle = Color(0xFF8B8D98)
+    val Good = Color(0xFF10B981)
+    val Busy = Color(0xFFF59E0B)
+    val Bad = Color(0xFFEF4444)
+    val Idle = Color(0xFF8B93A7)
 }
 
 object MidnightPalette {
-    val Top = Color(0xFF141B3D)
-    val Bottom = Color(0xFF070A18)
-    val Connected = Color(0xFF10D9A0)
+    val Top = Color(0xFF0B1126)
+    val Mid = Color(0xFF090E20)
+    val Bottom = Color(0xFF050712)
+    val Connected = Color(0xFF10E4A8)
     val Busy = Color(0xFFFFB547)
     val Error = Color(0xFFFF5C7A)
-    val Idle = Color(0xFF7C83FF)
-    val Muted = Color(0xFF9AA3C7)
+    val Idle = Color(0xFF7B83FF)
+    val Muted = Color(0xFF94A3C8)
+    val CardGlass = Color(0xFF131A35)
+    val CardBorder = Color(0xFF232D52)
 }
 
 object DayHomePalette {
-    val Top = Color(0xFFE9EEFF)
-    val Bottom = Color(0xFFF9FAFF)
-    val Idle = Color(0xFF6A5CF0)
-    val Connected = Color(0xFF0DB37C)
-    val Busy = Color(0xFFF08C00)
-    val Error = Color(0xFFE5484D)
+    val Top = Color(0xFFEEF2FF)
+    val Mid = Color(0xFFF6F8FF)
+    val Bottom = Color(0xFFFAFBFF)
+    val Idle = Color(0xFF5B56F0)
+    val Connected = Color(0xFF059669)
+    val Busy = Color(0xFFD97706)
+    val Error = Color(0xFFDC2626)
+    val CardGlass = Color(0xFFFFFFFF)
+    val CardBorder = Color(0xFFE0E5F5)
 }
 
-val InterFontFamily = FontFamily(
-    Font(R.font.inter, FontWeight.Normal),
+val DisplayFontFamily = FontFamily(
+    Font(R.font.space_grotesk, FontWeight.Normal),
+)
+
+val BodyFontFamily = FontFamily(
+    Font(R.font.plus_jakarta_sans, FontWeight.Normal),
+)
+
+val MonoFontFamily = FontFamily(
+    Font(R.font.jetbrains_mono, FontWeight.Normal),
 )
 
 val VazirmatnFontFamily = FontFamily(
@@ -58,80 +73,157 @@ val VazirmatnFontFamily = FontFamily(
 private val LightColors = lightColorScheme(
     primary = BrandIndigo,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE4E4FF),
-    onPrimaryContainer = Color(0xFF16165C),
-    secondary = Color(0xFF5B5D72),
+    primaryContainer = Color(0xFFE0E7FF),
+    onPrimaryContainer = Color(0xFF1E1B4B),
+    secondary = Color(0xFF4F46E5),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE0E0F9),
-    onSecondaryContainer = Color(0xFF181A2C),
-    surface = Color(0xFFFCF8FF),
-    onSurface = Color(0xFF1B1B23),
-    surfaceVariant = Color(0xFFE4E1EC),
-    onSurfaceVariant = Color(0xFF474651),
+    secondaryContainer = Color(0xFFEEF2FF),
+    onSecondaryContainer = Color(0xFF1E1B4B),
+    tertiary = FoxEmber,
+    onTertiary = Color.White,
+    surface = Color(0xFFF8FAFF),
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFE2E8F0),
+    onSurfaceVariant = Color(0xFF475569),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF6F2FA),
-    surfaceContainer = Color(0xFFF0ECF4),
-    surfaceContainerHigh = Color(0xFFEAE7EF),
-    surfaceContainerHighest = Color(0xFFE4E1E9),
-    outline = Color(0xFF777682),
-    outlineVariant = Color(0xFFC8C5D0),
+    surfaceContainerLow = Color(0xFFF1F5FD),
+    surfaceContainer = Color(0xFFEAEFF9),
+    surfaceContainerHigh = Color(0xFFE2E8F4),
+    surfaceContainerHighest = Color(0xFFD8E0F0),
+    outline = Color(0xFF64748B),
+    outlineVariant = Color(0xFFCBD5E1),
     error = StatusColors.Bad,
 )
 
 private val DarkColors = darkColorScheme(
     primary = MidnightPalette.Idle,
-    onPrimary = Color(0xFF0E1348),
-    primaryContainer = Color(0xFF282E7A),
-    onPrimaryContainer = Color(0xFFE4E4FF),
-    secondary = Color(0xFFC3C4DD),
-    onSecondary = Color(0xFF2C2F42),
-    secondaryContainer = Color(0xFF434559),
-    onSecondaryContainer = Color(0xFFE0E0F9),
-    surface = Color(0xFF11131C),
-    onSurface = Color(0xFFE6E6EF),
-    surfaceVariant = Color(0xFF454652),
-    onSurfaceVariant = Color(0xFFC7C5D3),
-    surfaceContainerLowest = Color(0xFF0B0D14),
-    surfaceContainerLow = Color(0xFF191B25),
-    surfaceContainer = Color(0xFF1D1F2A),
-    surfaceContainerHigh = Color(0xFF272A35),
-    surfaceContainerHighest = Color(0xFF323541),
-    outline = Color(0xFF90909C),
-    outlineVariant = Color(0xFF454652),
+    onPrimary = Color(0xFF080D36),
+    primaryContainer = Color(0xFF232B69),
+    onPrimaryContainer = Color(0xFFE0E7FF),
+    secondary = Color(0xFFA5B4FC),
+    onSecondary = Color(0xFF1E224A),
+    secondaryContainer = Color(0xFF1D2446),
+    onSecondaryContainer = Color(0xFFE0E7FF),
+    tertiary = FoxEmber,
+    onTertiary = Color(0xFF2A0C00),
+    surface = Color(0xFF090D1C),
+    onSurface = Color(0xFFF1F5F9),
+    surfaceVariant = Color(0xFF1E2642),
+    onSurfaceVariant = Color(0xFF94A3C8),
+    surfaceContainerLowest = Color(0xFF060914),
+    surfaceContainerLow = Color(0xFF11172E),
+    surfaceContainer = Color(0xFF161D38),
+    surfaceContainerHigh = Color(0xFF1E2645),
+    surfaceContainerHighest = Color(0xFF273156),
+    outline = Color(0xFF64748B),
+    outlineVariant = Color(0xFF283254),
     error = MidnightPalette.Error,
 )
 
-fun buildAppTypography(fontFamily: FontFamily): Typography = Typography(
-    headlineLarge = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Bold, fontSize = 30.sp, lineHeight = 36.sp),
-    headlineMedium = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 30.sp),
-    headlineSmall = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp),
-    titleLarge = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, lineHeight = 24.sp),
-    titleMedium = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp),
-    titleSmall = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp),
-    bodyLarge = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 22.sp),
-    bodyMedium = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp),
-    bodySmall = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 16.sp),
-    labelLarge = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
-    labelMedium = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
-    labelSmall = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp),
+fun buildAppTypography(
+    displayFamily: FontFamily,
+    bodyFamily: FontFamily,
+): Typography = Typography(
+    displaySmall = TextStyle(
+        fontFamily = displayFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 34.sp,
+        lineHeight = 40.sp,
+        letterSpacing = (-0.5).sp,
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = displayFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.4).sp,
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = displayFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.25).sp,
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = displayFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+    ),
+    titleLarge = TextStyle(
+        fontFamily = displayFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = displayFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+    ),
+    titleSmall = TextStyle(
+        fontFamily = bodyFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = bodyFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = bodyFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = bodyFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+    ),
+    labelLarge = TextStyle(
+        fontFamily = bodyFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = bodyFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = bodyFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+    ),
 )
 
 val AppShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
 )
 
 @Composable
-fun ArmanVpnTheme(
+fun FxVpnTheme(
     darkTheme: Boolean,
     isRtlFont: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val fontFamily = if (isRtlFont) VazirmatnFontFamily else InterFontFamily
+    val display = if (isRtlFont) VazirmatnFontFamily else DisplayFontFamily
+    val body = if (isRtlFont) VazirmatnFontFamily else BodyFontFamily
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColors else LightColors,
-        typography = buildAppTypography(fontFamily),
+        typography = buildAppTypography(display, body),
         shapes = AppShapes,
         content = content,
     )

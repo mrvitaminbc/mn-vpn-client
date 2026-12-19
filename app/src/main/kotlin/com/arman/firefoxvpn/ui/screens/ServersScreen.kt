@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -20,6 +21,7 @@ import com.arman.firefoxvpn.R
 import com.arman.firefoxvpn.model.*
 import com.arman.firefoxvpn.ui.components.CountryFlag
 import com.arman.firefoxvpn.ui.components.delayColor
+import com.arman.firefoxvpn.ui.theme.MonoFontFamily
 import com.arman.firefoxvpn.ui.theme.StatusColors
 import com.arman.firefoxvpn.ui.theme.WarpOrange
 import com.arman.firefoxvpn.ui.util.Formatters
@@ -53,12 +55,18 @@ fun ServersScreen(
 
     val selectionLower = status.selection.trim().lowercase()
     val warpOnly = coreSettings.networkWarpOnly
+    val scheme = MaterialTheme.colorScheme
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.nav_servers)) },
+                title = {
+                    Text(
+                        text = stringResource(R.string.nav_servers),
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
@@ -72,18 +80,20 @@ fun ServersScreen(
                 },
                 actions = {
                     if (delayProgress.running) {
-                        TextButton(
+                        FilledTonalButton(
                             onClick = onStopDelayTest,
                             modifier = Modifier
+                                .padding(end = 8.dp)
                                 .heightIn(min = 48.dp)
                                 .testTag("stop_delay_button"),
                         ) {
                             Text(stringResource(R.string.stop_delay_test))
                         }
                     } else {
-                        TextButton(
+                        FilledTonalButton(
                             onClick = onStartDelayTest,
                             modifier = Modifier
+                                .padding(end = 8.dp)
                                 .heightIn(min = 48.dp)
                                 .testTag("test_delay_button"),
                         ) {
@@ -102,7 +112,7 @@ fun ServersScreen(
                 .padding(padding)
                 .widthIn(max = 680.dp),
         ) {
-            OutlinedTextField(
+            TextField(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = { Text(stringResource(R.string.search)) },
@@ -115,6 +125,13 @@ fun ServersScreen(
                     }
                 },
                 singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = scheme.surfaceContainerHigh,
+                    unfocusedContainerColor = scheme.surfaceContainerLow,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -132,8 +149,8 @@ fun ServersScreen(
                 )
                 Text(
                     text = stringResource(R.string.delay_progress, delayProgress.done, delayProgress.total),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                    color = scheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             } else if (delayProgress.lastTestedAtMs != null) {
@@ -143,7 +160,7 @@ fun ServersScreen(
                 Text(
                     text = summaryText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = scheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
@@ -157,7 +174,8 @@ fun ServersScreen(
                 }
                 Surface(
                     color = StatusColors.Busy.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, StatusColors.Busy.copy(alpha = 0.3f)),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -172,14 +190,14 @@ fun ServersScreen(
 
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (query.isBlank()) {
                     item {
                         Text(
                             text = stringResource(R.string.auto_section),
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = scheme.primary,
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     }
@@ -233,7 +251,7 @@ fun ServersScreen(
                         Text(
                             text = stringResource(R.string.locations_section),
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = scheme.primary,
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     }
@@ -277,26 +295,29 @@ private fun ServerOptionCard(
     subtitle: String?,
     selected: Boolean,
     latencyText: String?,
-    latencyColor: androidx.compose.ui.graphics.Color?,
+    latencyColor: Color?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) scheme.primaryContainer.copy(alpha = 0.55f) else scheme.surfaceContainerLow,
-        border = if (selected) BorderStroke(1.5.dp, scheme.primary) else null,
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) scheme.primaryContainer.copy(alpha = 0.48f) else scheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.45f),
+        ),
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 60.dp),
+            .heightIn(min = 64.dp),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            CountryFlag(code = flagCode, width = 34.dp)
+            CountryFlag(code = flagCode, width = 36.dp)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -312,12 +333,21 @@ private fun ServerOptionCard(
                 }
             }
             if (latencyText != null && latencyColor != null) {
-                Text(
-                    text = latencyText,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = latencyColor,
-                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = latencyColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, latencyColor.copy(alpha = 0.3f)),
+                ) {
+                    Text(
+                        text = latencyText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = latencyColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
             }
             if (selected) {
                 Icon(
