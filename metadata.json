@@ -1,0 +1,8 @@
+{
+  "name": "FX VPN",
+  "description": "Personal Android VPN client using Mozilla IP Protection (Fastly) servers with multi-account Firefox Account support, smart routing, WARP, relay, and per-app split tunneling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
