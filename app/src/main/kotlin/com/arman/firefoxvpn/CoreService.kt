@@ -100,7 +100,11 @@ class CoreService : VpnService() {
     private fun observeStatus() {
         serviceScope.launch {
             VpnCoreEngine.status.collect { s ->
-                connected = s.state.phase == Phase.RUNNING
+                val isRunning = s.state.phase == Phase.RUNNING
+                connected = isRunning
+                if (s.state.phase == Phase.ERROR && !s.powerOn) {
+                    closeTun()
+                }
                 if (on) {
                     updateNotification()
                 }
@@ -147,12 +151,14 @@ class CoreService : VpnService() {
             val established = builder.establish()
             tunInterface = established
             if (established != null) {
+                VpnCoreEngine.appendLog("INFO", "VPN TUN interface established (MTU=$mtu)")
                 val forwarder = TunForwarder(
                     tunFd = established,
                     mtu = mtu,
                     scope = serviceScope,
                     settingsProvider = { VpnCoreEngine.coreSettings.value },
                     activeTokenProvider = { VpnCoreEngine.activeTunnelCredentials() },
+                    probeHostProvider = { VpnCoreEngine.probeHostFor(it) },
                     protectSocket = { protect(it) },
                     protectDatagram = { protect(it) },
                     onTraffic = VpnCoreEngine::recordTrafficFromEngine,
@@ -162,6 +168,8 @@ class CoreService : VpnService() {
                 )
                 tunForwarder = forwarder
                 forwarder.start()
+            } else {
+                VpnCoreEngine.appendLog("ERROR", "VpnService.Builder.establish() returned null")
             }
         }.onFailure { e ->
             Log.e(TAG, "Failed to establish VPN interface", e)
@@ -296,6 +304,7 @@ class CoreService : VpnService() {
 
             val title = when {
                 !VpnCoreEngine.networkAvailable.value -> context.getString(R.string.notification_no_network)
+                status.state.phase == Phase.ERROR -> status.state.message.ifEmpty { context.getString(R.string.state_error) }
                 status.state.phase != Phase.RUNNING -> context.getString(R.string.notification_connecting)
                 isProxy -> context.getString(R.string.notification_proxy, status.proxy.listen)
                 status.warpOnly -> context.getString(R.string.warp)
@@ -307,8 +316,10 @@ class CoreService : VpnService() {
                 "↓ ${formatRateShort(status.proxy.rateIn)}  ↑ ${formatRateShort(status.proxy.rateOut)}"
             } else if (status.state.phase == Phase.RUNNING) {
                 context.getString(R.string.state_connected)
+            } else if (status.state.phase == Phase.ERROR) {
+                status.connectFailure.take(80)
             } else {
-                ""
+                status.state.message
             }
 
             val openIntent = PendingIntent.getActivity(

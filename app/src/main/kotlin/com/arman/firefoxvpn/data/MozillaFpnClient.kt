@@ -3,7 +3,10 @@ package com.arman.firefoxvpn.data
 import com.arman.firefoxvpn.model.AccountQuota
 import com.arman.firefoxvpn.model.CoreSettings
 import com.arman.firefoxvpn.model.FailureCode
+import com.arman.firefoxvpn.model.Location
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -62,6 +65,10 @@ object MozillaFpnClient {
     private const val FXA_API = "https://api.accounts.firefox.com/v1"
     private const val FXA_OAUTH = "https://oauth.accounts.firefox.com/v1"
     private const val GUARDIAN_API = "https://vpn.mozilla.org/api/v1/fpn"
+    private const val REMOTE_SETTINGS_SERVERLIST_URL =
+        "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/vpn-serverlist/records"
+    const val DEFAULT_PROXY_HOST = "p.m1.fastly-masque.net"
+    const val DEFAULT_PROXY_PORT = 2499
     private const val FPN_CLIENT_ID = "5882386c6d801776"
     private const val FPN_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
     private const val FPN_SCOPE = "https://identity.mozilla.com/apps/vpn"
@@ -534,7 +541,7 @@ object MozillaFpnClient {
             val jwt = obj.optString("token")
                 .ifEmpty { obj.optString("jwt") }
                 .ifEmpty { resp.body.trim().takeIf { it.count { c -> c == '.' } == 2 }.orEmpty() }
-            val endpoint = obj.optString("endpoint").ifEmpty { obj.optString("proxy_host") }
+            val endpoint = extractEndpointFromJson(obj)
             val quota = parseQuota(obj, resp.headers)
             return FpnTokenResponse(ok = jwt.isNotEmpty(), jwt = jwt, endpoint = endpoint, quota = quota)
         }
@@ -562,6 +569,153 @@ object MozillaFpnClient {
         )
         if (resp.code !in 200..299) return null
         return runCatching { parseQuota(JSONObject(resp.body), resp.headers) }.getOrNull()
+    }
+
+    /**
+     * Fetches the official Mozilla IP Protection / Fastly MASQUE server list from
+     * Firefox Remote Settings (`vpn-serverlist`). Returns an empty list if unreachable.
+     */
+    fun fetchServerList(settings: CoreSettings): List<Location> {
+        val resp = httpRequest(
+            method = "GET",
+            url = REMOTE_SETTINGS_SERVERLIST_URL,
+            body = null,
+            headers = emptyMap(),
+            settings = settings,
+        )
+        if (resp.code !in 200..299 || resp.body.isBlank()) return emptyList()
+        return runCatching {
+            val root = JSONObject(resp.body)
+            val data = root.optJSONArray("data") ?: return@runCatching emptyList()
+            val byCountry = linkedMapOf<String, Location>()
+            for (i in 0 until data.length()) {
+                val rec = data.optJSONObject(i) ?: continue
+                if (rec.optBoolean("quarantined", false)) continue
+                val rawCode = rec.optString("code")
+                    .ifEmpty { rec.optString("country_code") }
+                    .ifEmpty { rec.optString("countryCode") }
+                    .ifEmpty { rec.optString("id") }
+                    .trim()
+                    .lowercase(Locale.US)
+                if (rawCode.length != 2 || rawCode == "rec") continue
+                val countryName = rec.optString("name")
+                    .ifEmpty { rec.optString("country") }
+                    .ifEmpty { Locale("", rawCode).displayCountry.ifEmpty { rawCode.uppercase(Locale.US) } }
+
+                val (cityName, hostname, port) = extractServerFromRecord(rec, rawCode)
+                if (hostname.isEmpty() || hostname.contains("protected.firefox.com", ignoreCase = true)) continue
+                val probe = if (hostname.contains(':')) hostname else "$hostname:${if (port > 0) port else DEFAULT_PROXY_PORT}"
+
+                val existing = byCountry[rawCode]
+                if (existing == null || existing.probeHost.isEmpty()) {
+                    byCountry[rawCode] = Location(
+                        code = rawCode,
+                        name = countryName,
+                        city = cityName,
+                        probeHost = probe,
+                    )
+                }
+            }
+            byCountry.values.toList()
+        }.getOrDefault(emptyList())
+    }
+
+    private fun extractServerFromRecord(rec: JSONObject, countryCode: String): Triple<String, String, Int> {
+        val defaultPort = rec.optInt("port", DEFAULT_PROXY_PORT).takeIf { it in 1..65535 } ?: DEFAULT_PROXY_PORT
+
+        val directHost = rec.optString("hostname")
+            .ifEmpty { rec.optString("host") }
+            .ifEmpty { rec.optString("server") }
+            .ifEmpty { rec.optString("endpoint") }
+            .ifEmpty { rec.optString("proxy") }
+            .trim()
+        val directCity = rec.optString("city").trim()
+        if (directHost.isNotEmpty()) {
+            val cleaned = cleanHostPort(directHost, defaultPort)
+            return Triple(directCity, cleaned.first, cleaned.second)
+        }
+
+        val cities: JSONArray? = rec.optJSONArray("cities")
+        if (cities != null) {
+            for (c in 0 until cities.length()) {
+                val cityObj = cities.optJSONObject(c) ?: continue
+                if (cityObj.optBoolean("quarantined", false)) continue
+                val cName = cityObj.optString("name").ifEmpty { cityObj.optString("city") }.trim()
+                val cityHost = cityObj.optString("hostname").ifEmpty { cityObj.optString("server") }.trim()
+                if (cityHost.isNotEmpty()) {
+                    val cleaned = cleanHostPort(cityHost, defaultPort)
+                    return Triple(cName, cleaned.first, cleaned.second)
+                }
+                val servers = cityObj.optJSONArray("servers") ?: cityObj.optJSONArray("proxies")
+                if (servers != null) {
+                    for (s in 0 until servers.length()) {
+                        val srv = servers.optJSONObject(s) ?: continue
+                        if (srv.optBoolean("quarantined", false)) continue
+                        val h = srv.optString("hostname")
+                            .ifEmpty { srv.optString("host") }
+                            .ifEmpty { srv.optString("ipv4_addr_in") }
+                            .trim()
+                        if (h.isNotEmpty()) {
+                            val p = srv.optInt("port", defaultPort).takeIf { it in 1..65535 } ?: defaultPort
+                            val cleaned = cleanHostPort(h, p)
+                            return Triple(cName, cleaned.first, cleaned.second)
+                        }
+                    }
+                }
+            }
+        }
+
+        val flatServers = rec.optJSONArray("servers") ?: rec.optJSONArray("proxies")
+        if (flatServers != null) {
+            for (s in 0 until flatServers.length()) {
+                val srv = flatServers.optJSONObject(s) ?: continue
+                if (srv.optBoolean("quarantined", false)) continue
+                val h = srv.optString("hostname").ifEmpty { srv.optString("host") }.trim()
+                if (h.isNotEmpty()) {
+                    val p = srv.optInt("port", defaultPort).takeIf { it in 1..65535 } ?: defaultPort
+                    val cleaned = cleanHostPort(h, p)
+                    return Triple(directCity, cleaned.first, cleaned.second)
+                }
+            }
+        }
+
+        return Triple(directCity, "$countryCode.m1.fastly-masque.net", defaultPort)
+    }
+
+    private fun extractEndpointFromJson(obj: JSONObject): String {
+        val raw = obj.optString("endpoint")
+            .ifEmpty { obj.optString("proxy_host") }
+            .ifEmpty { obj.optString("proxy_url") }
+            .ifEmpty { obj.optString("server") }
+            .trim()
+        if (raw.isEmpty() || raw.contains("protected.firefox.com", ignoreCase = true)) return ""
+        val (h, p) = cleanHostPort(raw, DEFAULT_PROXY_PORT)
+        return if (h.isNotEmpty()) "$h:$p" else ""
+    }
+
+    private fun cleanHostPort(raw: String, defaultPort: Int): Pair<String, Int> {
+        val stripped = raw
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .trim()
+        if (stripped.isEmpty()) return "" to defaultPort
+        if (stripped.startsWith("[")) {
+            val end = stripped.indexOf(']')
+            if (end > 0) {
+                val h = stripped.substring(1, end)
+                val p = stripped.substring(end + 1).removePrefix(":").toIntOrNull() ?: defaultPort
+                return h to p
+            }
+        }
+        val colon = stripped.lastIndexOf(':')
+        return if (colon > 0) {
+            val h = stripped.substring(0, colon)
+            val p = stripped.substring(colon + 1).toIntOrNull() ?: defaultPort
+            h to (if (p in 1..65535) p else defaultPort)
+        } else {
+            stripped to defaultPort
+        }
     }
 
     private fun parseQuota(obj: JSONObject, headers: Map<String, String> = emptyMap()): AccountQuota {

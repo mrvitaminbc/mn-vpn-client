@@ -22,6 +22,7 @@ class LocalProxyServer(
     private val passwordProvider: () -> String,
     private val settingsProvider: () -> CoreSettings,
     private val activeTokenProvider: () -> Triple<String, String, String>,
+    private val probeHostProvider: (String) -> String = { "" },
     private val protectSocket: (Socket) -> Boolean,
     private val onTraffic: (bytesIn: Long, bytesOut: Long, direct: Boolean) -> Unit,
     private val onConnectionEvent: (
@@ -108,9 +109,11 @@ class LocalProxyServer(
                     countryCode = cc,
                     proxyPassJwt = jwt,
                     accountEndpoint = endpoint,
+                    probeHost = probeHostProvider(cc),
                     settings = settings,
                     protectSocket = protectSocket,
                     onAuthError = onAuthError,
+                    onLog = onLog,
                 )
                 route = if (tunnel.direct) "direct" else "proxy"
                 output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
@@ -121,8 +124,11 @@ class LocalProxyServer(
                 handleHttpProxy(client, input, output, startedAt)
                 return
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             route = "failed"
+            if (destination != "unknown") {
+                onLog("ERROR", "SOCKS5 $destination failed: ${t.message ?: t.javaClass.simpleName}")
+            }
         } finally {
             runCatching { client.close() }
             if (destination != "unknown") {
@@ -263,9 +269,11 @@ class LocalProxyServer(
                 countryCode = cc,
                 proxyPassJwt = jwt,
                 accountEndpoint = endpoint,
+                probeHost = probeHostProvider(cc),
                 settings = settings,
                 protectSocket = protectSocket,
                 onAuthError = onAuthError,
+                onLog = onLog,
             )
             route = if (tunnel.direct) "direct" else "proxy"
             if (method == "CONNECT") {
@@ -286,8 +294,9 @@ class LocalProxyServer(
                 tunnel.output.flush()
             }
             relayBidirectional(client, input, output, tunnel, inBytes, outBytes)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             route = "failed"
+            onLog("ERROR", "HTTP $host:$port failed: ${t.message ?: t.javaClass.simpleName}")
             runCatching {
                 output.write("HTTP/1.1 502 Bad Gateway\r\n\r\n".toByteArray(Charsets.US_ASCII))
                 output.flush()
@@ -320,7 +329,12 @@ class LocalProxyServer(
                 }
             } catch (_: Throwable) {
             } finally {
-                runCatching { tunnel.output.close() }
+                // On HTTP/1.1 SSLSocket, closing outputStream closes the whole socket immediately.
+                if (tunnel.isMultiplexed) {
+                    runCatching { tunnel.output.close() }
+                } else if (tunnel.direct) {
+                    runCatching { tunnel.socket.shutdownOutput() }
+                }
             }
         }, "fxvpn-proxy-up").apply {
             isDaemon = true

@@ -18,6 +18,8 @@ import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -30,6 +32,7 @@ class TunForwarder(
     private val scope: CoroutineScope,
     private val settingsProvider: () -> CoreSettings,
     private val activeTokenProvider: () -> Triple<String, String, String>,
+    private val probeHostProvider: (String) -> String = { "" },
     private val protectSocket: (Socket) -> Boolean,
     private val protectDatagram: (DatagramSocket) -> Boolean,
     private val onTraffic: (bytesIn: Long, bytesOut: Long, direct: Boolean) -> Unit,
@@ -69,18 +72,23 @@ class TunForwarder(
         val dstPort: Int,
         val startedAtMs: Long = System.currentTimeMillis(),
     ) {
+        val stateLock = Any()
         @Volatile var clientSeq: Long = 0L
         @Volatile var serverSeq: Long = 1000L
         @Volatile var closed: Boolean = false
+        @Volatile var clientFin: Boolean = false
         @Volatile var tunnel: TunnelConnection? = null
+        val uplinkQueue = LinkedBlockingQueue<ByteArray>(256)
         val bytesIn = AtomicLong(0L)
         val bytesOut = AtomicLong(0L)
-        val ackedUpTo = AtomicLong(0L)
         val connected = AtomicBoolean(false)
+        @Volatile var writerThread: Thread? = null
     }
 
     private val tcpSessions = ConcurrentHashMap<TcpFlowKey, TcpSession>()
     private val ipIdCounter = AtomicInteger(1)
+    private val lastTunnelErrLogAtMs = AtomicLong(0L)
+    private val protectWarned = AtomicBoolean(false)
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -150,6 +158,11 @@ class TunForwarder(
                     onTraffic(response.size.toLong(), payload.size.toLong(), true)
                 }
             }
+        } else if (dstPort == 443) {
+            // Reject QUIC/HTTP3 (UDP 443) immediately with ICMP Port Unreachable so browsers
+            // fall back cleanly to HTTPS/TCP through the Mozilla proxy tunnel without stalling.
+            val icmp = buildIcmpPortUnreachable(srcIp, dstIp, pkt, ihl, totalLen)
+            writeToTun(icmp)
         } else {
             workerPool.execute {
                 forwardDirectUdp(srcIp, dstIp, srcPort, dstPort, payload)
@@ -389,7 +402,6 @@ class TunForwarder(
             val dstHost = ipToDomainCache[dstIpStr] ?: dstIpStr
             val session = TcpSession(key, dstHost, dstPort).apply {
                 clientSeq = (seq + 1L) and 0xFFFFFFFFL
-                ackedUpTo.set(clientSeq)
             }
             tcpSessions[key] = session
             workerPool.execute { startTcpTunnel(session) }
@@ -397,34 +409,50 @@ class TunForwarder(
         }
 
         val session = tcpSessions[key] ?: return
-        if (payloadLen > 0) {
-            val payload = pkt.copyOfRange(payloadOffset, payloadOffset + payloadLen)
-            session.clientSeq = (seq + payloadLen.toLong()) and 0xFFFFFFFFL
-            sendTcpControl(session, flags = 0x10, payload = ByteArray(0))
-            val conn = session.tunnel
-            if (conn != null) {
-                workerPool.execute {
-                    runCatching {
-                        conn.output.write(payload)
-                        conn.output.flush()
-                        session.bytesOut.addAndGet(payload.size.toLong())
-                        onTraffic(0L, payload.size.toLong(), conn.direct)
-                    }.onFailure {
-                        closeTcpSession(session, sendRst = true)
+        synchronized(session.stateLock) {
+            if (session.closed) return
+            if (payloadLen > 0) {
+                val expected = session.clientSeq
+                if (seq == expected) {
+                    val payload = pkt.copyOfRange(payloadOffset, payloadOffset + payloadLen)
+                    session.clientSeq = (expected + payloadLen.toLong()) and 0xFFFFFFFFL
+                    if (!session.uplinkQueue.offer(payload)) {
+                        // Backpressure: don't ACK unqueued data so client retries cleanly
+                        session.clientSeq = expected
+                        return
                     }
+                    sendTcpControl(session, flags = 0x10, payload = ByteArray(0))
+                } else {
+                    // Duplicate or out-of-order segment: re-ACK current expected sequence
+                    sendTcpControl(session, flags = 0x10, payload = ByteArray(0))
+                    return
                 }
             }
-        }
-        if (fin) {
-            session.clientSeq = (seq + payloadLen.toLong() + 1L) and 0xFFFFFFFFL
-            sendTcpControl(session, flags = 0x11, payload = ByteArray(0))
-            closeTcpSession(session, sendRst = false)
+            if (fin && !session.clientFin) {
+                val expected = session.clientSeq
+                val finSeq = (seq + payloadLen.toLong()) and 0xFFFFFFFFL
+                if (finSeq == expected) {
+                    session.clientFin = true
+                    session.clientSeq = (expected + 1L) and 0xFFFFFFFFL
+                    // Signal EOF sentinel to uplink writer so buffered writes flush before half-close
+                    session.uplinkQueue.offer(ByteArray(0))
+                    sendTcpControl(session, flags = 0x10, payload = ByteArray(0))
+                }
+            }
         }
     }
 
     private fun startTcpTunnel(session: TcpSession) {
         val settings = settingsProvider()
         val (countryCode, jwt, endpoint) = activeTokenProvider()
+        val probeHost = probeHostProvider(countryCode)
+        val trackedProtect: (Socket) -> Boolean = { sock ->
+            val ok = protectSocket(sock)
+            if (!ok && protectWarned.compareAndSet(false, true)) {
+                onLog("ERROR", "VpnService.protect() returned false; tunnel sockets may loop")
+            }
+            ok
+        }
         try {
             val conn = MozillaTunnelClient.openConnection(
                 targetHost = session.dstHost,
@@ -432,9 +460,11 @@ class TunForwarder(
                 countryCode = countryCode,
                 proxyPassJwt = jwt,
                 accountEndpoint = endpoint,
+                probeHost = probeHost,
                 settings = settings,
-                protectSocket = protectSocket,
+                protectSocket = trackedProtect,
                 onAuthError = onAuthError,
+                onLog = onLog,
             )
             if (session.closed || !running.get()) {
                 conn.closeQuietly()
@@ -442,21 +472,59 @@ class TunForwarder(
             }
             session.tunnel = conn
             session.connected.set(true)
-            sendTcpControl(session, flags = 0x12, payload = ByteArray(0))
-            session.serverSeq = (session.serverSeq + 1L) and 0xFFFFFFFFL
+            synchronized(session.stateLock) {
+                sendTcpControl(session, flags = 0x12, payload = ByteArray(0))
+                session.serverSeq = (session.serverSeq + 1L) and 0xFFFFFFFFL
+            }
+
+            // Dedicated ordered uplink writer preserves exact TCP byte ordering inside TLS streams
+            val writer = Thread({
+                try {
+                    while (running.get() && !session.closed) {
+                        val chunk = session.uplinkQueue.poll(1, TimeUnit.SECONDS) ?: continue
+                        if (chunk.isEmpty()) {
+                            // Half-close marker from client FIN
+                            if (conn.isMultiplexed) {
+                                runCatching { conn.output.close() }
+                            } else if (conn.direct) {
+                                runCatching { conn.socket.shutdownOutput() }
+                            }
+                            break
+                        }
+                        conn.output.write(chunk)
+                        conn.output.flush()
+                        session.bytesOut.addAndGet(chunk.size.toLong())
+                        onTraffic(0L, chunk.size.toLong(), conn.direct)
+                    }
+                } catch (_: Throwable) {
+                    closeTcpSession(session, sendRst = true)
+                }
+            }, "fxvpn-tun-up-${session.key.srcPort}").apply {
+                isDaemon = true
+                start()
+            }
+            session.writerThread = writer
 
             val buf = ByteArray((mtu - 40).coerceIn(512, 1420))
             while (running.get() && !session.closed) {
                 val read = conn.input.read(buf)
                 if (read <= 0) break
                 val chunk = buf.copyOf(read)
-                sendTcpControl(session, flags = 0x18, payload = chunk)
-                session.serverSeq = (session.serverSeq + read.toLong()) and 0xFFFFFFFFL
+                synchronized(session.stateLock) {
+                    if (session.closed) break
+                    sendTcpControl(session, flags = 0x18, payload = chunk)
+                    session.serverSeq = (session.serverSeq + read.toLong()) and 0xFFFFFFFFL
+                }
                 session.bytesIn.addAndGet(read.toLong())
                 onTraffic(read.toLong(), 0L, conn.direct)
             }
             if (!session.closed && running.get()) {
-                sendTcpControl(session, flags = 0x11, payload = ByteArray(0))
+                synchronized(session.stateLock) {
+                    if (!session.closed) {
+                        sendTcpControl(session, flags = 0x11, payload = ByteArray(0))
+                        session.serverSeq = (session.serverSeq + 1L) and 0xFFFFFFFFL
+                    }
+                }
             }
             val dur = ((System.currentTimeMillis() - session.startedAtMs) / 1000L).toInt().coerceAtLeast(0)
             onConnectionEvent(
@@ -468,7 +536,12 @@ class TunForwarder(
                 dur,
             )
             closeTcpSession(session, sendRst = false)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            val now = System.currentTimeMillis()
+            if (now - lastTunnelErrLogAtMs.get() > 2_500L) {
+                lastTunnelErrLogAtMs.set(now)
+                onLog("ERROR", "TUN ${session.dstHost}:${session.dstPort} failed: ${t.message ?: t.javaClass.simpleName}")
+            }
             closeTcpSession(session, sendRst = true)
             val dur = ((System.currentTimeMillis() - session.startedAtMs) / 1000L).toInt().coerceAtLeast(0)
             onConnectionEvent(
@@ -483,14 +556,41 @@ class TunForwarder(
     }
 
     private fun closeTcpSession(session: TcpSession, sendRst: Boolean) {
-        if (session.closed) return
-        session.closed = true
+        synchronized(session.stateLock) {
+            if (session.closed) return
+            session.closed = true
+        }
         tcpSessions.remove(session.key)
+        session.uplinkQueue.offer(ByteArray(0))
         if (sendRst && running.get()) {
             sendTcpControl(session, flags = 0x04, payload = ByteArray(0))
         }
         session.tunnel?.closeQuietly()
         session.tunnel = null
+        session.writerThread?.interrupt()
+        session.writerThread = null
+    }
+
+    private fun buildIcmpPortUnreachable(
+        clientIp: Int,
+        origDstIp: Int,
+        origPkt: ByteArray,
+        ihl: Int,
+        totalLen: Int,
+    ): ByteArray {
+        val quotedLen = minOf(totalLen, ihl + 8)
+        val icmpLen = 8 + quotedLen
+        val outLen = 20 + icmpLen
+        val pkt = ByteArray(outLen)
+        writeIpv4Header(pkt, outLen, protocol = 1, srcIp = origDstIp, dstIp = clientIp)
+        pkt[20] = 3 // Destination Unreachable
+        pkt[21] = 3 // Port Unreachable
+        writeUShort(pkt, 22, 0)
+        writeInt(pkt, 24, 0)
+        System.arraycopy(origPkt, 0, pkt, 28, quotedLen)
+        val csum = ipChecksum(pkt, 20, icmpLen)
+        writeUShort(pkt, 22, csum)
+        return pkt
     }
 
     private fun sendTcpControl(session: TcpSession, flags: Int, payload: ByteArray) {

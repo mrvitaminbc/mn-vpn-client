@@ -114,6 +114,9 @@ object VpnCoreEngine {
             startRateTicker()
             initialized = true
             appendLog("INFO", "FX VPN core initialized")
+            engineScope.launch {
+                refreshLocationsFromMozilla()
+            }
         }
     }
 
@@ -234,7 +237,41 @@ object VpnCoreEngine {
         if (active != null && (active.proxyPassJwt.isEmpty() ||
                 System.currentTimeMillis() - (active.proxyPassUpdatedAtMs ?: 0L) > 15 * 60_000L)
         ) {
-            refreshAccountTokenInternal(active.id)
+            _status.update {
+                it.copy(
+                    connectPending = true,
+                    state = EngineState(phase = Phase.STARTING, message = "Refreshing credentials…"),
+                )
+            }
+            val refreshed = refreshAccountTokenInternal(active.id)
+            if (!refreshed && ensureActiveAccount()?.proxyPassJwt.isNullOrEmpty() && !settings.networkWarpOnly) {
+                val msg = "Could not obtain Mozilla ProxyPass token. Refresh account or sign in again."
+                appendLog("ERROR", msg)
+                _status.update {
+                    it.copy(
+                        connectPending = false,
+                        connectFailure = msg,
+                        state = EngineState(phase = Phase.ERROR, code = FailureCode.SIGN_IN, message = msg),
+                        proxy = it.proxy.copy(running = false, active = false),
+                    )
+                }
+                return@withContext
+            }
+        }
+
+        val readyAccount = ensureActiveAccount()
+        if ((readyAccount == null || readyAccount.proxyPassJwt.isEmpty()) && !settings.networkWarpOnly) {
+            val msg = "Missing Mozilla ProxyPass token. Please sign in again."
+            appendLog("ERROR", msg)
+            _status.update {
+                it.copy(
+                    connectPending = false,
+                    connectFailure = msg,
+                    state = EngineState(phase = Phase.ERROR, code = StateCode.NO_USABLE_ACCOUNT, message = msg),
+                    proxy = it.proxy.copy(running = false, active = false),
+                )
+            }
+            return@withContext
         }
 
         if (localProxyServer == null) {
@@ -244,6 +281,7 @@ object VpnCoreEngine {
                 passwordProvider = { _coreSettings.value.proxyPassword },
                 settingsProvider = { _coreSettings.value },
                 activeTokenProvider = ::activeTunnelCredentials,
+                probeHostProvider = ::probeHostFor,
                 protectSocket = { socketProtectorTcp(it) },
                 onTraffic = ::recordTrafficFromEngine,
                 onConnectionEvent = ::recordConnectionEvent,
@@ -273,6 +311,48 @@ object VpnCoreEngine {
         val selName = currentStatus.selectionName.ifEmpty {
             _locations.value.firstOrNull { it.code.equals(selCode, true) }?.name ?: selCode.uppercase(Locale.US)
         }
+        val probeTarget = probeHostFor(selCode).ifEmpty { "$selCode.m1.fastly-masque.net:${MozillaFpnClient.DEFAULT_PROXY_PORT}" }
+
+        _status.update {
+            it.copy(
+                powerOn = true,
+                connectPending = true,
+                connectFailure = "",
+                state = EngineState(phase = Phase.STARTING, message = "Testing $probeTarget…"),
+                proxy = it.proxy.copy(
+                    running = true,
+                    active = false,
+                    listen = localProxyServer?.boundListenAddress ?: settings.proxyListen,
+                    countryCode = selCode.uppercase(Locale.US),
+                    countryName = selName,
+                    viaWarp = settings.networkWarpOnly || settings.networkWarpAlways,
+                ),
+            )
+        }
+        appendLog("INFO", "Probing Mozilla Fastly edge for ${selCode.uppercase(Locale.US)} ($probeTarget)…")
+
+        // Verify real tunnel reachability BEFORE declaring Phase.RUNNING (Connected)!
+        val test = testConnection()
+        if (!_status.value.powerOn) return@withContext
+
+        if (!test.ok) {
+            val errMsg = test.error.ifEmpty { "Could not reach Mozilla Fastly proxy ($probeTarget)" }
+            appendLog("ERROR", "Connection failed: $errMsg")
+            _status.update {
+                it.copy(
+                    powerOn = false,
+                    connectPending = false,
+                    connectFailure = errMsg,
+                    state = EngineState(
+                        phase = Phase.ERROR,
+                        code = test.errorCode.ifEmpty { FailureCode.UNREACHABLE },
+                        message = errMsg,
+                    ),
+                    proxy = it.proxy.copy(active = false, wakeError = errMsg, wakeErrorCode = test.errorCode),
+                )
+            }
+            return@withContext
+        }
 
         val now = System.currentTimeMillis()
         reconnectAttempt.set(0L)
@@ -288,16 +368,15 @@ object VpnCoreEngine {
                     listen = localProxyServer?.boundListenAddress ?: settings.proxyListen,
                     countryCode = selCode.uppercase(Locale.US),
                     countryName = selName,
+                    locationLatencyMs = test.latencyMs,
                     viaWarp = settings.networkWarpOnly || settings.networkWarpAlways,
+                    wakeError = "",
                 ),
             )
         }
-        appendLog("INFO", "Connected to Mozilla edge ($selCode)")
+        appendLog("INFO", "Connected to Mozilla edge (${selCode.uppercase(Locale.US)}) — ${test.latencyMs}ms")
         startTokenMaintenanceLoop()
 
-        launch {
-            runCatching { testConnection() }
-        }
         if (_appSettings.value.showPublicIp) {
             launch {
                 val (cc, jwt, endpoint) = activeTunnelCredentials()
@@ -305,6 +384,7 @@ object VpnCoreEngine {
                     countryCode = cc,
                     proxyPassJwt = jwt,
                     accountEndpoint = endpoint,
+                    probeHost = probeHostFor(cc),
                     settings = _coreSettings.value,
                     protectSocket = { socketProtectorTcp(it) },
                 )
@@ -376,6 +456,31 @@ object VpnCoreEngine {
         val acc = _accounts.value.firstOrNull { it.active && it.enabled }
             ?: _accounts.value.firstOrNull { it.enabled }
         return Triple(cc, acc?.proxyPassJwt.orEmpty(), acc?.proxyEndpoint.orEmpty())
+    }
+
+    fun probeHostFor(countryCode: String): String {
+        val cc = countryCode.trim().lowercase(Locale.US)
+        val loc = _locations.value.firstOrNull { it.code.equals(cc, ignoreCase = true) }
+        val raw = loc?.probeHost.orEmpty().trim()
+        if (raw.isNotEmpty() && !raw.contains("protected.firefox.com", ignoreCase = true)) {
+            return raw
+        }
+        return if (cc.length == 2) "$cc.m1.fastly-masque.net:${MozillaFpnClient.DEFAULT_PROXY_PORT}"
+        else "${MozillaFpnClient.DEFAULT_PROXY_HOST}:${MozillaFpnClient.DEFAULT_PROXY_PORT}"
+    }
+
+    private suspend fun refreshLocationsFromMozilla() = withContext(Dispatchers.IO) {
+        val fetched = runCatching { MozillaFpnClient.fetchServerList(_coreSettings.value) }.getOrDefault(emptyList())
+        if (fetched.isNotEmpty()) {
+            val existingByCode = _locations.value.associateBy { it.code.lowercase(Locale.US) }
+            val merged = fetched.map { loc ->
+                val prev = existingByCode[loc.code.lowercase(Locale.US)]
+                if (prev != null) loc.copy(latencyMs = prev.latencyMs, reachable = prev.reachable, testedAtMs = prev.testedAtMs)
+                else loc
+            }
+            _locations.value = merged
+            appendLog("INFO", "Loaded ${merged.size} servers from Mozilla Remote Settings")
+        }
     }
 
     fun recordTrafficFromEngine(bytesIn: Long, bytesOut: Long, direct: Boolean) {
@@ -507,7 +612,9 @@ object VpnCoreEngine {
 
     suspend fun testConnection(): ConnectionTest = withContext(Dispatchers.IO) {
         val (cc, jwt, endpoint) = activeTunnelCredentials()
+        val probeHost = probeHostFor(cc)
         val t0 = System.currentTimeMillis()
+        var proxyLabel = probeHost
         val res = runCatching {
             val conn = MozillaTunnelClient.openConnection(
                 targetHost = "detectportal.firefox.com",
@@ -515,24 +622,43 @@ object VpnCoreEngine {
                 countryCode = cc,
                 proxyPassJwt = jwt,
                 accountEndpoint = endpoint,
+                probeHost = probeHost,
                 settings = _coreSettings.value,
                 protectSocket = { socketProtectorTcp(it) },
                 onAuthError = ::onTunnelAuthRejected,
+                onLog = ::appendLog,
             )
+            proxyLabel = conn.proxyLabel.ifEmpty { probeHost }
             conn.use { c ->
+                runCatching { c.socket.soTimeout = 10_000 }
                 c.output.write("GET /success.txt HTTP/1.1\r\nHost: detectportal.firefox.com\r\nConnection: close\r\n\r\n".toByteArray())
                 c.output.flush()
-                val reply = ByteArray(128)
+                val reply = ByteArray(256)
                 val n = c.input.read(reply)
-                if (n <= 0) error("Empty response")
+                if (n <= 0) error("Empty response from detectportal.firefox.com")
+                val head = String(reply, 0, n, Charsets.US_ASCII)
+                if (!head.contains("200") && !head.contains("success")) {
+                    error("Unexpected tunnel reply: ${head.lineSequence().firstOrNull().orEmpty()}")
+                }
             }
         }
         val latency = (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
         val test = if (res.isSuccess) {
+            appendLog("INFO", "Tunnel check OK via $proxyLabel (${latency}ms)")
             ConnectionTest(ok = true, latencyMs = latency, atMs = System.currentTimeMillis())
         } else {
             val msg = res.exceptionOrNull()?.message ?: "Connection failed"
+            appendLog("ERROR", "Tunnel check failed ($proxyLabel): $msg")
             ConnectionTest(ok = false, latencyMs = 0, error = msg, errorCode = FailureCode.UNREACHABLE, atMs = System.currentTimeMillis())
+        }
+        if (test.ok) {
+            val now = System.currentTimeMillis()
+            _locations.update { list ->
+                list.map {
+                    if (it.code.equals(cc, ignoreCase = true)) it.copy(latencyMs = latency, reachable = true, testedAtMs = now)
+                    else it
+                }
+            }
         }
         _status.update {
             it.copy(
@@ -567,18 +693,26 @@ object VpnCoreEngine {
         if (_delayProgress.value.running) return
         delayTestJob?.cancel()
         delayTestJob = engineScope.launch {
+            refreshLocationsFromMozilla()
             val list = _locations.value
             _delayProgress.value = DelayTestProgress(running = true, done = 0, total = list.size, answered = 0)
             var answered = 0
+            var firstErr = ""
             list.forEachIndexed { idx, loc ->
                 if (!isActive) return@launch
-                val host = "${loc.code.lowercase(Locale.US)}.protected.firefox.com"
-                val t0 = System.currentTimeMillis()
-                val ms = runCatching {
-                    val s = MozillaTunnelClient.openProtectedTcp(host, 443, _coreSettings.value, { socketProtectorTcp(it) }, timeoutMs = 4_000)
-                    s.close()
-                    (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
-                }.getOrNull()
+                val primary = MozillaTunnelClient.parseEndpoint(loc.probeHost)
+                    ?: ProxyEndpoint("${loc.code.lowercase(Locale.US)}.m1.fastly-masque.net", MozillaFpnClient.DEFAULT_PROXY_PORT)
+                val fallback = if (primary.port != 443) ProxyEndpoint(primary.host, 443) else null
+                var ms: Int? = MozillaTunnelClient.probeEndpoint(primary, _coreSettings.value, { socketProtectorTcp(it) }, timeoutMs = 4_000)
+                if (ms == null && fallback != null) {
+                    ms = MozillaTunnelClient.probeEndpoint(fallback, _coreSettings.value, { socketProtectorTcp(it) }, timeoutMs = 4_000)
+                }
+                if (ms == null && firstErr.isEmpty()) {
+                    firstErr = runCatching {
+                        MozillaTunnelClient.openProtectedTcp(primary.host, primary.port, _coreSettings.value, { socketProtectorTcp(it) }, timeoutMs = 2_500).close()
+                        ""
+                    }.getOrElse { it.message ?: it.javaClass.simpleName }
+                }
                 if (ms != null) answered++
                 val now = System.currentTimeMillis()
                 _locations.update { cur ->
@@ -593,6 +727,11 @@ object VpnCoreEngine {
                     answered = answered,
                     lastTestedAtMs = now,
                 )
+            }
+            if (answered == 0) {
+                appendLog("WARN", "Ping test: 0/${list.size} Fastly MASQUE servers answered (${firstErr.ifEmpty { "timeout" }})")
+            } else {
+                appendLog("INFO", "Ping test: $answered/${list.size} servers answered")
             }
             _delayProgress.update {
                 it.copy(
@@ -1144,35 +1283,41 @@ object VpnCoreEngine {
     }
 
     private fun defaultMozillaLocations(): List<Location> = listOf(
-        Location("us", "United States"),
-        Location("gb", "United Kingdom"),
-        Location("de", "Germany"),
-        Location("nl", "Netherlands"),
-        Location("fr", "France"),
-        Location("ca", "Canada"),
-        Location("ch", "Switzerland"),
-        Location("se", "Sweden"),
-        Location("fi", "Finland"),
-        Location("no", "Norway"),
-        Location("dk", "Denmark"),
-        Location("at", "Austria"),
-        Location("be", "Belgium"),
-        Location("ie", "Ireland"),
-        Location("es", "Spain"),
-        Location("it", "Italy"),
-        Location("pl", "Poland"),
-        Location("cz", "Czechia"),
-        Location("ro", "Romania"),
-        Location("bg", "Bulgaria"),
-        Location("au", "Australia"),
-        Location("nz", "New Zealand"),
-        Location("jp", "Japan"),
-        Location("sg", "Singapore"),
-        Location("hk", "Hong Kong"),
-        Location("kr", "South Korea"),
-        Location("br", "Brazil"),
-        Location("mx", "Mexico"),
-    )
+        "us" to "United States",
+        "gb" to "United Kingdom",
+        "de" to "Germany",
+        "nl" to "Netherlands",
+        "fr" to "France",
+        "ca" to "Canada",
+        "ch" to "Switzerland",
+        "se" to "Sweden",
+        "fi" to "Finland",
+        "no" to "Norway",
+        "dk" to "Denmark",
+        "at" to "Austria",
+        "be" to "Belgium",
+        "ie" to "Ireland",
+        "es" to "Spain",
+        "it" to "Italy",
+        "pl" to "Poland",
+        "cz" to "Czechia",
+        "ro" to "Romania",
+        "bg" to "Bulgaria",
+        "au" to "Australia",
+        "nz" to "New Zealand",
+        "jp" to "Japan",
+        "sg" to "Singapore",
+        "hk" to "Hong Kong",
+        "kr" to "South Korea",
+        "br" to "Brazil",
+        "mx" to "Mexico",
+    ).map { (code, name) ->
+        Location(
+            code = code,
+            name = name,
+            probeHost = "$code.m1.fastly-masque.net:${MozillaFpnClient.DEFAULT_PROXY_PORT}",
+        )
+    }
 
     private fun defaultRoutingSources(): List<RoutingSource> = listOf(
         RoutingSource(

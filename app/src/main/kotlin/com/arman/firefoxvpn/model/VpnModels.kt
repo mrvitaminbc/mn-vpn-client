@@ -396,7 +396,7 @@ data class AppSettingsData(
     val welcomeDone: Boolean = false,
     val showPublicIp: Boolean = false,
     val showAppModeSwitch: Boolean = false,
-    val signInMethod: String = "api", // api | browser
+    val signInMethod: String = "browser", // api | browser
     val lowQuotaDismissedAtMs: Long? = null,
     val dismissedUpdate: String = "",
     val dismissedUpdateAtMs: Long? = null,
