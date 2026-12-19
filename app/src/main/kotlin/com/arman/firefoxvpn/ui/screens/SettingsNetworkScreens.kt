@@ -646,7 +646,9 @@ fun TlsFragmentSettingsScreen(
         Triple("off", R.string.tls_fragment_off, R.string.tls_fragment_off_hint),
         Triple("first_byte", R.string.tls_fragment_first_byte, R.string.tls_fragment_first_byte_hint),
         Triple("sni", R.string.tls_fragment_sni, R.string.tls_fragment_sni_hint),
+        Triple("sni_delay", R.string.tls_fragment_sni_delay, R.string.tls_fragment_sni_delay_hint),
         Triple("record", R.string.tls_fragment_record, R.string.tls_fragment_record_hint),
+        Triple("random_multi", R.string.tls_fragment_random_multi, R.string.tls_fragment_random_multi_hint),
     )
 
     Scaffold(

@@ -271,7 +271,6 @@ fun ConnectionSettingsScreen(
     coreSettings: CoreSettings,
     appRouting: AppRoutingConfig,
     onSetConnectionMode: (String) -> Unit,
-    onOpenBypassApps: () -> Unit,
     onUpdateCoreSettings: ((CoreSettings) -> CoreSettings) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -280,6 +279,7 @@ fun ConnectionSettingsScreen(
     var showLoginDialog by remember { mutableStateOf(false) }
     var listenExpanded by remember { mutableStateOf(false) }
     var transportExpanded by remember { mutableStateOf(false) }
+    var tlsVersionExpanded by remember { mutableStateOf(false) }
     var ipVersionExpanded by remember { mutableStateOf(false) }
     var sleepExpanded by remember { mutableStateOf(false) }
     var mtuText by remember(coreSettings.tunMtu) {
@@ -313,131 +313,22 @@ fun ConnectionSettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            SettingsSectionHeader(stringResource(R.string.connection_mode))
-            SettingsGroupCard {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = appRouting.connectionMode == "vpn",
-                            onClick = { onSetConnectionMode("vpn") },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                            modifier = Modifier.testTag("mode_vpn_segment"),
-                        ) {
-                            Text(stringResource(R.string.mode_vpn))
-                        }
-                        SegmentedButton(
-                            selected = appRouting.connectionMode == "proxy",
-                            onClick = { onSetConnectionMode("proxy") },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                            modifier = Modifier.testTag("mode_proxy_segment"),
-                        ) {
-                            Text(stringResource(R.string.mode_proxy_only))
-                        }
-                    }
-
-                    Text(
-                        text = stringResource(
-                            if (appRouting.connectionMode == "proxy") R.string.mode_proxy_hint else R.string.all_traffic_through_vpn,
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                if (appRouting.connectionMode == "vpn") {
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    val bypassSub = when {
-                        !appRouting.routingEnabled -> stringResource(R.string.mode_all_apps_hint)
-                        appRouting.onlyChosen -> stringResource(R.string.selected_apps_count_other, appRouting.only.size)
-                        else -> stringResource(R.string.bypass_apps_count_other, appRouting.bypass.size)
-                    }
-                    SettingsRow(
-                        icon = Icons.Rounded.Apps,
-                        title = stringResource(R.string.bypass_apps),
-                        subtitle = bypassSub,
-                        onClick = onOpenBypassApps,
-                        testTag = "connection_per_app_row",
-                    )
-                }
-            }
-
-            SettingsSectionHeader(stringResource(R.string.local_proxy))
-            SettingsGroupCard {
-                SettingsRow(
-                    icon = Icons.Rounded.SettingsEthernet,
-                    title = stringResource(R.string.proxy_port),
-                    subtitle = Formatters.ltr(port.toString()),
-                    onClick = { showPortDialog = true },
-                    testTag = "proxy_port_row",
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    ExposedDropdownMenuBox(
-                        expanded = listenExpanded,
-                        onExpandedChange = { listenExpanded = !listenExpanded },
-                    ) {
-                        OutlinedTextField(
-                            value = if (listenHost == "0.0.0.0") stringResource(R.string.listen_all) else stringResource(R.string.listen_local),
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text(stringResource(R.string.listen_address)) },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = listenExpanded) },
-                            modifier = Modifier
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                                .fillMaxWidth(),
-                        )
-                        ExposedDropdownMenu(
-                            expanded = listenExpanded,
-                            onDismissRequest = { listenExpanded = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.listen_local)) },
-                                onClick = {
-                                    onUpdateCoreSettings { it.copy(proxyListen = "127.0.0.1:$port") }
-                                    listenExpanded = false
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.listen_all)) },
-                                onClick = {
-                                    onUpdateCoreSettings { it.copy(proxyListen = "0.0.0.0:$port") }
-                                    listenExpanded = false
-                                },
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                SettingsRow(
-                    icon = Icons.Rounded.Lock,
-                    title = stringResource(R.string.proxy_login),
-                    subtitle = if (coreSettings.proxyUsername.isNotEmpty()) {
-                        coreSettings.proxyUsername
-                    } else {
-                        stringResource(R.string.warp_mode_off)
-                    },
-                    onClick = { showLoginDialog = true },
-                    testTag = "proxy_login_row",
-                )
-            }
-
-            SettingsSectionHeader(stringResource(R.string.connection_settings))
+            // 1. Connection Protocol at the TOP
+            SettingsSectionHeader(stringResource(R.string.connection_protocol))
             SettingsGroupCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     val transportLabel = when (coreSettings.networkTransport) {
+                        "h3_443" -> stringResource(R.string.transport_h3_443)
+                        "race" -> stringResource(R.string.transport_race)
                         "h2" -> stringResource(R.string.transport_h2)
+                        "h2_443" -> stringResource(R.string.transport_h2_443)
+                        "h2_dedicated" -> stringResource(R.string.transport_h2_dedicated)
+                        "h2_dedicated_443" -> stringResource(R.string.transport_h2_dedicated_443)
                         "h1" -> stringResource(R.string.transport_h1)
+                        "h1_443" -> stringResource(R.string.transport_h1_443)
                         else -> stringResource(R.string.transport_h3)
                     }
                     ExposedDropdownMenuBox(
@@ -452,7 +343,8 @@ fun ConnectionSettingsScreen(
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = transportExpanded) },
                             modifier = Modifier
                                 .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                                .fillMaxWidth(),
+                                .fillMaxWidth()
+                                .testTag("connection_protocol_dropdown"),
                         )
                         ExposedDropdownMenu(
                             expanded = transportExpanded,
@@ -460,8 +352,14 @@ fun ConnectionSettingsScreen(
                         ) {
                             listOf(
                                 "h3" to R.string.transport_h3,
+                                "h3_443" to R.string.transport_h3_443,
+                                "race" to R.string.transport_race,
                                 "h2" to R.string.transport_h2,
+                                "h2_443" to R.string.transport_h2_443,
+                                "h2_dedicated" to R.string.transport_h2_dedicated,
+                                "h2_dedicated_443" to R.string.transport_h2_dedicated_443,
                                 "h1" to R.string.transport_h1,
+                                "h1_443" to R.string.transport_h1_443,
                             ).forEach { (key, resId) ->
                                 DropdownMenuItem(
                                     text = { Text(stringResource(resId)) },
@@ -474,6 +372,7 @@ fun ConnectionSettingsScreen(
                         }
                     }
 
+                    val muxSupported = coreSettings.networkTransport in setOf("h3", "h3_443", "race", "h2", "h2_443")
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -494,13 +393,53 @@ fun ConnectionSettingsScreen(
                             )
                         }
                         Switch(
-                            checked = coreSettings.networkMuxEnabled,
+                            checked = coreSettings.networkMuxEnabled && muxSupported,
                             onCheckedChange = { enabled ->
                                 onUpdateCoreSettings { it.copy(networkMuxEnabled = enabled) }
                             },
-                            enabled = coreSettings.networkTransport != "h1",
+                            enabled = muxSupported,
                             modifier = Modifier.testTag("mux_enabled_switch"),
                         )
+                    }
+
+                    val tlsVersionLabel = when (coreSettings.networkTlsVersion) {
+                        "tls13" -> stringResource(R.string.tls_version_13)
+                        "tls12" -> stringResource(R.string.tls_version_12)
+                        else -> stringResource(R.string.tls_version_auto)
+                    }
+                    ExposedDropdownMenuBox(
+                        expanded = tlsVersionExpanded,
+                        onExpandedChange = { tlsVersionExpanded = !tlsVersionExpanded },
+                    ) {
+                        OutlinedTextField(
+                            value = tlsVersionLabel,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text(stringResource(R.string.tls_version)) },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = tlsVersionExpanded) },
+                            modifier = Modifier
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .fillMaxWidth()
+                                .testTag("tls_version_dropdown"),
+                        )
+                        ExposedDropdownMenu(
+                            expanded = tlsVersionExpanded,
+                            onDismissRequest = { tlsVersionExpanded = false },
+                        ) {
+                            listOf(
+                                "auto" to R.string.tls_version_auto,
+                                "tls13" to R.string.tls_version_13,
+                                "tls12" to R.string.tls_version_12,
+                            ).forEach { (key, resId) ->
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(resId)) },
+                                    onClick = {
+                                        onUpdateCoreSettings { it.copy(networkTlsVersion = key) }
+                                        tlsVersionExpanded = false
+                                    },
+                                )
+                            }
+                        }
                     }
 
                     val ipLabel = when (coreSettings.networkIpVersion) {
@@ -614,6 +553,108 @@ fun ConnectionSettingsScreen(
                         }
                     }
                 }
+            }
+
+            // 2. Connection Mode
+            SettingsSectionHeader(stringResource(R.string.connection_mode))
+            SettingsGroupCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = appRouting.connectionMode == "vpn",
+                            onClick = { onSetConnectionMode("vpn") },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            modifier = Modifier.testTag("mode_vpn_segment"),
+                        ) {
+                            Text(stringResource(R.string.mode_vpn))
+                        }
+                        SegmentedButton(
+                            selected = appRouting.connectionMode == "proxy",
+                            onClick = { onSetConnectionMode("proxy") },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            modifier = Modifier.testTag("mode_proxy_segment"),
+                        ) {
+                            Text(stringResource(R.string.mode_proxy_only))
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(
+                            if (appRouting.connectionMode == "proxy") R.string.mode_proxy_hint else R.string.all_traffic_through_vpn,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // 3. Local Proxy
+            SettingsSectionHeader(stringResource(R.string.local_proxy))
+            SettingsGroupCard {
+                SettingsRow(
+                    icon = Icons.Rounded.SettingsEthernet,
+                    title = stringResource(R.string.proxy_port),
+                    subtitle = Formatters.ltr(port.toString()),
+                    onClick = { showPortDialog = true },
+                    testTag = "proxy_port_row",
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ExposedDropdownMenuBox(
+                        expanded = listenExpanded,
+                        onExpandedChange = { listenExpanded = !listenExpanded },
+                    ) {
+                        OutlinedTextField(
+                            value = if (listenHost == "0.0.0.0") stringResource(R.string.listen_all) else stringResource(R.string.listen_local),
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text(stringResource(R.string.listen_address)) },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = listenExpanded) },
+                            modifier = Modifier
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .fillMaxWidth(),
+                        )
+                        ExposedDropdownMenu(
+                            expanded = listenExpanded,
+                            onDismissRequest = { listenExpanded = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.listen_local)) },
+                                onClick = {
+                                    onUpdateCoreSettings { it.copy(proxyListen = "127.0.0.1:$port") }
+                                    listenExpanded = false
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.listen_all)) },
+                                onClick = {
+                                    onUpdateCoreSettings { it.copy(proxyListen = "0.0.0.0:$port") }
+                                    listenExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                SettingsRow(
+                    icon = Icons.Rounded.Lock,
+                    title = stringResource(R.string.proxy_login),
+                    subtitle = if (coreSettings.proxyUsername.isNotEmpty()) {
+                        coreSettings.proxyUsername
+                    } else {
+                        stringResource(R.string.warp_mode_off)
+                    },
+                    onClick = { showLoginDialog = true },
+                    testTag = "proxy_login_row",
+                )
             }
         }
     }

@@ -274,12 +274,25 @@
     <string name="proxy_password">Proxy password</string>
     <string name="proxy_login_hint">Apps must sign in with these. Leave both empty for no login.</string>
     <string name="login_both_or_none">Fill in both, or leave both empty.</string>
+    <string name="choose_sign_in_method_title">Sign in to Firefox Account</string>
+    <string name="choose_sign_in_method_body">Choose browser sign-in (recommended to avoid HTTP 406 bot protection) or sign in directly with email and password inside the app.</string>
+    <string name="connection_protocol">Connection protocol</string>
     <string name="transport">Protocol</string>
-    <string name="transport_h3">Auto (HTTP/2 → HTTP/1.1)</string>
-    <string name="transport_h2">HTTP/2 (Multiplexed TCP)</string>
-    <string name="transport_h1">HTTP/1.1 (Direct TLS)</string>
+    <string name="transport_h3">Auto (HTTP/2 Mux → HTTP/1.1 · Port 2499)</string>
+    <string name="transport_h3_443">Auto (HTTP/2 Mux → HTTP/1.1 · Port 443)</string>
+    <string name="transport_race">Fastest Race (Port 2499 vs 443)</string>
+    <string name="transport_h2">HTTP/2 Pooled Mux (Port 2499)</string>
+    <string name="transport_h2_443">HTTP/2 Pooled Mux (Port 443)</string>
+    <string name="transport_h2_dedicated">HTTP/2 Dedicated (Port 2499)</string>
+    <string name="transport_h2_dedicated_443">HTTP/2 Dedicated (Port 443)</string>
+    <string name="transport_h1">HTTP/1.1 CONNECT (Port 2499)</string>
+    <string name="transport_h1_443">HTTP/1.1 CONNECT (Port 443)</string>
     <string name="mux_enabled">Multiplexing (Mux)</string>
-    <string name="mux_enabled_hint">Shares HTTP/2 connections across up to 4 sockets. Turn off to use dedicated HTTP/1.1 TLS tunnels for better speed on lossy networks.</string>
+    <string name="mux_enabled_hint">Shares HTTP/2 connections across up to 4 sockets. Turn off to use dedicated per-flow TLS tunnels on lossy networks.</string>
+    <string name="tls_version">TLS version</string>
+    <string name="tls_version_auto">Automatic (TLS 1.3 / 1.2)</string>
+    <string name="tls_version_13">TLS 1.3 only</string>
+    <string name="tls_version_12">TLS 1.2 only</string>
     <string name="ip_version">IP version</string>
     <string name="ip_version_auto">Auto (IPv4, then IPv6)</string>
     <string name="ip_version_dual">Both at once (dual-stack)</string>
@@ -461,8 +474,12 @@
     <string name="tls_fragment_sni">Server name (SNI)</string>
     <string name="tls_fragment_first_byte_hint">Splits the TLS header at the first byte (0x16)</string>
     <string name="tls_fragment_sni_hint">Splits the server name (SNI) across TCP packets</string>
+    <string name="tls_fragment_sni_delay">Server name + Delay (SNI)</string>
+    <string name="tls_fragment_sni_delay_hint">Splits ClientHello with a short 6 ms pause to evade stateful DPI</string>
     <string name="tls_fragment_record">TLS record</string>
     <string name="tls_fragment_record_hint">Splits the server name (SNI) across two TLS records</string>
+    <string name="tls_fragment_random_multi">Multi-chunk random</string>
+    <string name="tls_fragment_random_multi_hint">Splits ClientHello into 3–5 random chunks with brief delays for stronger DPI resistance</string>
     <string name="tls_fragment_off_hint">Normal TLS connection</string>
 
     <!-- Upstream Proxy -->

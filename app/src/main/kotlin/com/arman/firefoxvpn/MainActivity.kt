@@ -458,7 +458,6 @@ private fun MainNavHost(
                                 coreSettings = coreSettings,
                                 appRouting = appRouting,
                                 onSetConnectionMode = vm::setConnectionMode,
-                                onOpenBypassApps = { navController.navigate(AppRoute.BypassApps) },
                                 onUpdateCoreSettings = vm::updateCoreSettings,
                                 onBack = { navController.popBackStack() },
                             )

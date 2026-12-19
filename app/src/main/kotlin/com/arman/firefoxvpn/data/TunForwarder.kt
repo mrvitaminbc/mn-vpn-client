@@ -73,8 +73,11 @@ class TunForwarder(
         val dstPort: Int,
         val startedAtMs: Long = System.currentTimeMillis(),
     ) {
-        val stateLock = Any()
+        val stateLock = Object()
         @Volatile var clientSeq: Long = 0L
+        @Volatile var clientAck: Long = 1000L
+        @Volatile var clientWindow: Int = 65535
+        @Volatile var clientWindowScale: Int = 0
         @Volatile var serverSeq: Long = 1000L
         @Volatile var closed: Boolean = false
         @Volatile var clientFin: Boolean = false
@@ -406,8 +409,12 @@ class TunForwarder(
             tcpSessions.remove(key)?.let { closeTcpSession(it, sendRst = false) }
             val dstIpStr = formatIp(dstIp)
             val dstHost = ipToDomainCache[dstIpStr] ?: dstIpStr
+            val winScale = parseTcpWindowScale(pkt, ihl + 20, ihl + dataOffset)
+            val initWin = readUShort(pkt, ihl + 14)
             val session = TcpSession(key, dstHost, dstPort).apply {
                 clientSeq = (seq + 1L) and 0xFFFFFFFFL
+                clientWindowScale = winScale
+                clientWindow = if (initWin > 0) (initWin shl winScale).coerceAtMost(4 * 1024 * 1024) else 65535
             }
             tcpSessions[key] = session
             workerPool.execute { startTcpTunnel(session) }
@@ -415,8 +422,19 @@ class TunForwarder(
         }
 
         val session = tcpSessions[key] ?: return
+        val ackNum = readUInt(pkt, ihl + 8)
+        val rawWin = readUShort(pkt, ihl + 14)
         synchronized(session.stateLock) {
             if (session.closed) return
+            if ((flags and 0x10) != 0) {
+                val ackDelta = ((ackNum - session.clientAck) and 0xFFFFFFFFL)
+                if (ackDelta in 1L..0x7FFFFFFFL) {
+                    session.clientAck = ackNum
+                }
+                val scaledWin = (rawWin shl session.clientWindowScale).coerceIn(1400, 4 * 1024 * 1024)
+                session.clientWindow = scaledWin
+                session.stateLock.notifyAll()
+            }
             if (payloadLen > 0) {
                 val expected = session.clientSeq
                 if (seq == expected) {
@@ -446,6 +464,27 @@ class TunForwarder(
                 }
             }
         }
+    }
+
+    private fun parseTcpWindowScale(pkt: ByteArray, optStart: Int, optEnd: Int): Int {
+        var i = optStart
+        val limit = minOf(optEnd, pkt.size)
+        while (i < limit) {
+            val kind = pkt[i].toInt() and 0xFF
+            if (kind == 0) break // EOL
+            if (kind == 1) { // NOP
+                i++
+                continue
+            }
+            if (i + 1 >= limit) break
+            val len = pkt[i + 1].toInt() and 0xFF
+            if (len < 2 || i + len > limit) break
+            if (kind == 3 && len == 3) {
+                return (pkt[i + 2].toInt() and 0xFF).coerceIn(0, 14)
+            }
+            i += len
+        }
+        return 0
     }
 
     private fun startTcpTunnel(session: TcpSession) {
@@ -480,6 +519,7 @@ class TunForwarder(
             session.connected.set(true)
             synchronized(session.stateLock) {
                 val mss = (mtu - 40).coerceIn(512, 1400)
+                session.clientAck = session.serverSeq
                 sendTcpSynAck(session, mss)
                 session.serverSeq = (session.serverSeq + 1L) and 0xFFFFFFFFL
             }
@@ -532,16 +572,26 @@ class TunForwarder(
             while (running.get() && !session.closed) {
                 val read = conn.input.read(buf)
                 if (read <= 0) break
-                synchronized(session.stateLock) {
-                    if (session.closed) break
-                    var offset = 0
-                    while (offset < read && !session.closed) {
-                        val segLen = minOf(mss, read - offset)
-                        val seg = buf.copyOfRange(offset, offset + segLen)
-                        val flags = if (offset + segLen >= read) 0x18 else 0x10
-                        sendTcpControl(session, flags = flags, payload = seg)
-                        session.serverSeq = (session.serverSeq + segLen.toLong()) and 0xFFFFFFFFL
-                        offset += segLen
+                var offset = 0
+                while (offset < read && running.get() && !session.closed) {
+                    synchronized(session.stateLock) {
+                        if (session.closed) break
+                        // Light pacing against client's advertised TCP receive window so kernel TUN queue never drops segments
+                        val inFlight = ((session.serverSeq - session.clientAck) and 0xFFFFFFFFL)
+                        val maxWindow = maxOf(session.clientWindow, 65535).toLong()
+                        if (inFlight >= maxWindow * 2L) {
+                            runCatching { session.stateLock.wait(12L) }
+                        }
+                        var burst = 0
+                        while (offset < read && burst < 8 && !session.closed) {
+                            val segLen = minOf(mss, read - offset)
+                            val seg = buf.copyOfRange(offset, offset + segLen)
+                            val flags = if (offset + segLen >= read) 0x18 else 0x10
+                            sendTcpControl(session, flags = flags, payload = seg)
+                            session.serverSeq = (session.serverSeq + segLen.toLong()) and 0xFFFFFFFFL
+                            offset += segLen
+                            burst++
+                        }
                     }
                 }
                 session.bytesIn.addAndGet(read.toLong())
@@ -588,6 +638,7 @@ class TunForwarder(
         synchronized(session.stateLock) {
             if (session.closed) return
             session.closed = true
+            session.stateLock.notifyAll()
         }
         tcpSessions.remove(session.key)
         session.uplinkQueue.offer(ByteArray(0))
@@ -662,6 +713,7 @@ class TunForwarder(
     }
 
     private fun writeToTun(pkt: ByteArray) {
+        if (!running.get()) return
         val out = tunOut ?: return
         synchronized(tunWriteLock) {
             runCatching {

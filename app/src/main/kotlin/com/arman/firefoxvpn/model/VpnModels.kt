@@ -99,6 +99,7 @@ data class Account(
     val needsConfirm: Boolean = false,
     val sessionToken: String = "",
     val oauthAccessToken: String = "",
+    val oauthRefreshToken: String = "",
     val proxyPassJwt: String = "",
     val proxyPassUpdatedAtMs: Long? = null,
     val proxyEndpoint: String = "",
@@ -344,8 +345,9 @@ data class CoreSettings(
     val proxyIdleSleepMinutes: Int = 0,
     val proxyVerboseLogs: Boolean = false,
     val accountsSwitchThresholdPercent: Int = 95,
-    val networkTransport: String = "h3", // h3 (auto h2->h1) | h2 | h1
+    val networkTransport: String = "h3", // h3 | h3_443 | race | h2 | h2_443 | h2_dedicated | h2_dedicated_443 | h1 | h1_443
     val networkMuxEnabled: Boolean = true, // HTTP/2 multiplexing toggle
+    val networkTlsVersion: String = "auto", // auto | tls13 | tls12
     val networkIpVersion: String = "auto", // auto | dual | v6_first | v4 | v6
     val networkWarpEnabled: Boolean = false,
     val networkWarpAlways: Boolean = false,
@@ -364,7 +366,7 @@ data class CoreSettings(
     val networkSharedRelay: Boolean = true,
     val networkApiRelayEnabled: Boolean = false,
     val networkApiRelayUrl: String = "",
-    val networkTlsFragment: String = "auto", // auto | off | first_byte | sni | record
+    val networkTlsFragment: String = "auto", // auto | off | first_byte | sni | sni_delay | record | random_multi
     val networkUpstreamProxy: String = "",
     val networkUpstreamUsername: String = "",
     val networkUpstreamPassword: String = "",

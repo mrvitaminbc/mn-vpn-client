@@ -59,6 +59,9 @@ object VpnCoreEngine {
     private val logSeq = AtomicLong(0L)
     private val reconnectAttempt = AtomicLong(0L)
     private val sessionEpoch = AtomicLong(0L)
+    private val lastUsageSaveAtMs = AtomicLong(0L)
+    private val authRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val lastAuthRefreshAtMs = AtomicLong(0L)
 
     private val _coreSettings = MutableStateFlow(CoreSettings())
     val coreSettings: StateFlow<CoreSettings> = _coreSettings.asStateFlow()
@@ -166,6 +169,7 @@ object VpnCoreEngine {
             sessionOutBytes.set(0L)
             windowInBytes.set(0L)
             windowOutBytes.set(0L)
+            saveUsage(force = true)
             _status.update {
                 it.copy(
                     powerOn = false,
@@ -246,19 +250,19 @@ object VpnCoreEngine {
         val settings = _coreSettings.value
         val active = ensureActiveAccount()
 
-        if (active != null && (active.proxyPassJwt.isEmpty() ||
-                System.currentTimeMillis() - (active.proxyPassUpdatedAtMs ?: 0L) > 15 * 60_000L)
-        ) {
+        if (active != null && MozillaFpnClient.isJwtExpiringSoon(active.proxyPassJwt, bufferSeconds = 120L)) {
             _status.update {
                 it.copy(
                     connectPending = true,
                     state = EngineState(phase = Phase.STARTING, message = "Refreshing credentials…"),
                 )
             }
-            val refreshed = refreshAccountTokenInternal(active.id)
+            val result = refreshAccountTokenInternal(active.id)
             if (!isCurrentSession()) return@withContext
-            if (!refreshed && ensureActiveAccount()?.proxyPassJwt.isNullOrEmpty() && !settings.networkWarpOnly) {
-                val msg = "Could not obtain Mozilla ProxyPass token. Refresh account or sign in again."
+            val latestJwt = ensureActiveAccount()?.proxyPassJwt.orEmpty()
+            val jwtStillUsable = latestJwt.isNotEmpty() && !MozillaFpnClient.isJwtExpiringSoon(latestJwt, bufferSeconds = 0L)
+            if (result == TokenRefreshResult.SESSION_REVOKED && !settings.networkWarpOnly) {
+                val msg = "Firefox account session expired. Please sign in again."
                 appendLog("ERROR", msg)
                 _status.update {
                     it.copy(
@@ -266,6 +270,20 @@ object VpnCoreEngine {
                         connectPending = false,
                         connectFailure = msg,
                         state = EngineState(phase = Phase.ERROR, code = FailureCode.SIGN_IN, message = msg),
+                        proxy = it.proxy.copy(running = false, active = false),
+                    )
+                }
+                return@withContext
+            }
+            if (result != TokenRefreshResult.REFRESHED && !jwtStillUsable && latestJwt.isEmpty() && !settings.networkWarpOnly) {
+                val msg = "Could not obtain Mozilla ProxyPass token. Check your connection and try again."
+                appendLog("ERROR", msg)
+                _status.update {
+                    it.copy(
+                        powerOn = false,
+                        connectPending = false,
+                        connectFailure = msg,
+                        state = EngineState(phase = Phase.ERROR, code = FailureCode.UNREACHABLE, message = msg),
                         proxy = it.proxy.copy(running = false, active = false),
                     )
                 }
@@ -576,34 +594,63 @@ object VpnCoreEngine {
         _connections.update { (listOf(rec) + it).take(200) }
     }
 
+    private enum class TokenRefreshResult {
+        REFRESHED,
+        TRANSIENT_ERROR,
+        SESSION_REVOKED,
+    }
+
     fun onTunnelAuthRejected(httpCode: Int) {
+        if (httpCode == 403) {
+            // Single-stream 403 can be a destination block from Fastly, not an expired account session
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastAuthRefreshAtMs.get() < 12_000L) return
+        if (!authRefreshInFlight.compareAndSet(false, true)) return
+        lastAuthRefreshAtMs.set(now)
         appendLog("WARN", "Mozilla edge returned HTTP $httpCode; refreshing credentials")
         engineScope.launch {
-            val active = _accounts.value.firstOrNull { it.active } ?: return@launch
-            if (httpCode == 429) {
-                _accounts.update { list ->
-                    list.map {
-                        if (it.id == active.id) it.copy(state = "unavailable", reason = "quota") else it
+            try {
+                val active = _accounts.value.firstOrNull { it.active } ?: return@launch
+                if (httpCode == 429) {
+                    _accounts.update { list ->
+                        list.map {
+                            if (it.id == active.id) it.copy(state = "unavailable", reason = "quota") else it
+                        }
+                    }
+                    ensureActiveAccount()
+                    syncAccountStatus()
+                    saveAccounts()
+                    scheduleAutoReconnect()
+                    return@launch
+                }
+                when (refreshAccountTokenInternal(active.id)) {
+                    TokenRefreshResult.REFRESHED -> {
+                        appendLog("INFO", "Refreshed Mozilla credentials successfully")
+                        MozillaTunnelClient.closeAllPooledSessions()
+                        scheduleAutoReconnect()
+                    }
+                    TokenRefreshResult.SESSION_REVOKED -> {
+                        // Only mark needs_signin when Mozilla explicitly confirms the session/refresh tokens are revoked
+                        appendLog("ERROR", "Mozilla explicitly rejected account credentials; sign in again required")
+                        _accounts.update { list ->
+                            list.map {
+                                if (it.id == active.id) it.copy(state = "needs_signin", active = false) else it
+                            }
+                        }
+                        ensureActiveAccount()
+                        syncAccountStatus()
+                        saveAccounts()
+                    }
+                    TokenRefreshResult.TRANSIENT_ERROR -> {
+                        appendLog("WARN", "Credential refresh hit transient error; keeping account signed in")
+                        scheduleAutoReconnect()
                     }
                 }
-                ensureActiveAccount()
-                syncAccountStatus()
-                saveAccounts()
-                scheduleAutoReconnect()
-                return@launch
+            } finally {
+                authRefreshInFlight.set(false)
             }
-            val refreshed = refreshAccountTokenInternal(active.id)
-            if (!refreshed) {
-                _accounts.update { list ->
-                    list.map {
-                        if (it.id == active.id) it.copy(state = "needs_signin", active = false) else it
-                    }
-                }
-                ensureActiveAccount()
-                syncAccountStatus()
-                saveAccounts()
-            }
-            scheduleAutoReconnect()
         }
     }
 
@@ -788,6 +835,7 @@ object VpnCoreEngine {
         saveCoreSettings()
         if (before.networkTransport != after.networkTransport ||
             before.networkMuxEnabled != after.networkMuxEnabled ||
+            before.networkTlsVersion != after.networkTlsVersion ||
             before.networkTlsFragment != after.networkTlsFragment ||
             before.networkUpstreamProxy != after.networkUpstreamProxy
         ) {
@@ -896,19 +944,21 @@ object VpnCoreEngine {
         val now = System.currentTimeMillis()
         _accounts.update { current ->
             val existingIdx = current.indexOfFirst { it.email.equals(res.email, ignoreCase = true) }
+            val existing = if (existingIdx >= 0) current[existingIdx] else null
             val hasActive = current.any { it.active && it.enabled }
             val nextAcc = Account(
-                id = if (existingIdx >= 0) current[existingIdx].id else UUID.randomUUID().toString(),
+                id = existing?.id ?: UUID.randomUUID().toString(),
                 email = res.email,
                 enabled = true,
-                active = if (existingIdx >= 0) current[existingIdx].active else !hasActive,
-                state = if (!hasActive || (existingIdx >= 0 && current[existingIdx].active)) "active" else "ready",
+                active = existing?.active ?: !hasActive,
+                state = if (!hasActive || (existing?.active == true)) "active" else "ready",
                 quota = res.quota,
-                sessionToken = res.sessionToken,
+                sessionToken = res.sessionToken.ifEmpty { existing?.sessionToken.orEmpty() },
                 oauthAccessToken = res.accessToken,
+                oauthRefreshToken = res.refreshToken.ifEmpty { existing?.oauthRefreshToken.orEmpty() },
                 proxyPassJwt = res.proxyPassJwt,
                 proxyPassUpdatedAtMs = now,
-                proxyEndpoint = res.proxyEndpoint,
+                proxyEndpoint = res.proxyEndpoint.ifEmpty { existing?.proxyEndpoint.orEmpty() },
             )
             if (existingIdx >= 0) {
                 current.toMutableList().apply { set(existingIdx, nextAcc) }
@@ -921,38 +971,93 @@ object VpnCoreEngine {
         saveAccounts()
     }
 
-    private fun refreshAccountTokenInternal(accountId: String): Boolean {
-        val acc = _accounts.value.firstOrNull { it.id == accountId } ?: return false
+    private fun refreshAccountTokenInternal(accountId: String): TokenRefreshResult {
+        val acc = _accounts.value.firstOrNull { it.id == accountId } ?: return TokenRefreshResult.TRANSIENT_ERROR
         val settings = _coreSettings.value
-        val fpn = if (acc.oauthAccessToken.isNotEmpty()) {
-            MozillaFpnClient.fetchFpnToken(acc.oauthAccessToken, settings)
-        } else null
-        if (fpn != null && fpn.ok) {
-            _accounts.update { list ->
-                list.map {
-                    if (it.id == accountId) {
-                        it.copy(
-                            proxyPassJwt = fpn.jwt,
-                            proxyEndpoint = fpn.endpoint.ifEmpty { it.proxyEndpoint },
-                            proxyPassUpdatedAtMs = System.currentTimeMillis(),
-                            quota = fpn.quota,
-                            state = if (it.active) "active" else "ready",
-                        )
-                    } else it
+        var accessRejected = false
+        var refreshRejected = false
+
+        // 1. Try existing OAuth access token first
+        if (acc.oauthAccessToken.isNotEmpty()) {
+            val fpn = MozillaFpnClient.fetchFpnToken(acc.oauthAccessToken, settings)
+            if (fpn.ok) {
+                applyFreshFpnToken(accountId, acc.oauthAccessToken, acc.oauthRefreshToken, fpn)
+                return TokenRefreshResult.REFRESHED
+            }
+            if (fpn.authInvalid) accessRejected = true
+        }
+
+        // 2. Try OAuth refresh token (offline grant) without touching FxA password/session endpoints
+        if (acc.oauthRefreshToken.isNotEmpty()) {
+            val refreshedPair = MozillaFpnClient.refreshOAuthAccessToken(acc.oauthRefreshToken, settings)
+            if (refreshedPair != null) {
+                val (newAccess, newRefresh) = refreshedPair
+                if (newAccess.isEmpty()) {
+                    refreshRejected = true
+                } else {
+                    val fpn = MozillaFpnClient.fetchFpnToken(newAccess, settings)
+                    if (fpn.ok) {
+                        applyFreshFpnToken(accountId, newAccess, newRefresh, fpn)
+                        return TokenRefreshResult.REFRESHED
+                    }
+                    // Save rotated access/refresh tokens even if Guardian had a transient issue
+                    _accounts.update { list ->
+                        list.map {
+                            if (it.id == accountId) it.copy(oauthAccessToken = newAccess, oauthRefreshToken = newRefresh) else it
+                        }
+                    }
+                    saveAccounts()
                 }
             }
-            syncAccountStatus()
-            saveAccounts()
-            return true
         }
+
+        // 3. Fallback to persisted FxA sessionToken
         if (acc.sessionToken.isNotEmpty()) {
             val res = MozillaFpnClient.completeWithSessionToken(acc.email, acc.sessionToken, settings)
             if (res is FxaLoginResult.Authenticated) {
                 upsertAuthenticatedAccount(res)
-                return true
+                return TokenRefreshResult.REFRESHED
+            }
+            if (res is FxaLoginResult.Error && res.failureCode == FailureCode.SIGN_IN) {
+                if (MozillaFpnClient.isSessionTokenDefinitivelyRevoked(acc.sessionToken, settings)) {
+                    return TokenRefreshResult.SESSION_REVOKED
+                }
+            }
+            return TokenRefreshResult.TRANSIENT_ERROR
+        }
+
+        // Only revoke if we had no sessionToken AND every stored OAuth credential was explicitly rejected by Mozilla
+        return if (accessRejected && (acc.oauthRefreshToken.isEmpty() || refreshRejected)) {
+            TokenRefreshResult.SESSION_REVOKED
+        } else {
+            TokenRefreshResult.TRANSIENT_ERROR
+        }
+    }
+
+    private fun applyFreshFpnToken(
+        accountId: String,
+        accessToken: String,
+        refreshToken: String,
+        fpn: FpnTokenResponse,
+    ) {
+        _accounts.update { list ->
+            list.map {
+                if (it.id == accountId) {
+                    it.copy(
+                        oauthAccessToken = accessToken,
+                        oauthRefreshToken = refreshToken,
+                        proxyPassJwt = fpn.jwt,
+                        proxyEndpoint = fpn.endpoint.ifEmpty { it.proxyEndpoint },
+                        proxyPassUpdatedAtMs = System.currentTimeMillis(),
+                        quota = fpn.quota,
+                        state = if (it.active) "active" else "ready",
+                        reason = "",
+                    )
+                } else it
             }
         }
-        return false
+        syncAccountStatus()
+        saveAccounts()
     }
 
     fun setAccountEnabled(id: String, enabled: Boolean) {
@@ -1024,9 +1129,12 @@ object VpnCoreEngine {
 
     private fun ensureActiveAccount(): Account? {
         val current = _accounts.value
-        val active = current.firstOrNull { it.active && it.enabled && it.state != "needs_signin" }
+        val canUse: (Account) -> Boolean = { a ->
+            a.enabled && (a.state != "needs_signin" || a.sessionToken.isNotEmpty() || a.oauthRefreshToken.isNotEmpty())
+        }
+        val active = current.firstOrNull { it.active && canUse(it) }
         if (active != null) return active
-        val candidate = current.firstOrNull { it.enabled && it.state != "needs_signin" }
+        val candidate = current.firstOrNull { canUse(it) }
         if (candidate != null) {
             _accounts.update { list ->
                 list.map {
@@ -1218,7 +1326,7 @@ object VpnCoreEngine {
 
     fun resetDataUsage() {
         _usage.value = DataUsage()
-        saveUsage()
+        saveUsage(force = true)
     }
 
     fun clearLogs() {
@@ -1293,7 +1401,17 @@ object VpnCoreEngine {
     private fun saveAppSettings() = writeJsonAsync("app_settings.json", json.encodeToString(_appSettings.value))
     private fun saveAppRouting() = writeJsonAsync("app_routing.json", json.encodeToString(_appRouting.value))
     private fun saveAccounts() = writeJsonAsync("accounts.json", json.encodeToString(_accounts.value))
-    private fun saveUsage() = writeJsonAsync("usage.json", json.encodeToString(_usage.value))
+    private fun saveUsage(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force) {
+            val prev = lastUsageSaveAtMs.get()
+            if (now - prev < 5_000L) return
+            if (!lastUsageSaveAtMs.compareAndSet(prev, now)) return
+        } else {
+            lastUsageSaveAtMs.set(now)
+        }
+        writeJsonAsync("usage.json", json.encodeToString(_usage.value))
+    }
     private fun saveSelection(code: String, name: String) {
         val obj = JSONObject().put("code", code).put("name", name)
         writeJsonAsync("selection.json", obj.toString())

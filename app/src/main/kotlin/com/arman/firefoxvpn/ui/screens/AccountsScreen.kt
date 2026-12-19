@@ -64,6 +64,7 @@ fun AccountsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showSignInDialog by remember { mutableStateOf(false) }
+    var showAddMethodDialog by remember { mutableStateOf(false) }
     var prefillEmail by remember { mutableStateOf("") }
     var confirmRemoveAccount by remember { mutableStateOf<Account?>(null) }
     var backupPreviewPair by remember { mutableStateOf<Pair<ByteArray, BackupPreview>?>(null) }
@@ -112,13 +113,20 @@ fun AccountsScreen(
     }
 
     fun startAdd(email: String = "") {
-        if (appSettings.signInMethod == "browser") {
-            onOpenBrowserSignIn(email)
-        } else {
-            prefillEmail = email
-            onResetSignIn(email)
-            showSignInDialog = true
-        }
+        prefillEmail = email
+        showAddMethodDialog = true
+    }
+
+    fun startDirectSignIn(email: String = "") {
+        showAddMethodDialog = false
+        prefillEmail = email
+        onResetSignIn(email)
+        showSignInDialog = true
+    }
+
+    fun startBrowserSignIn(email: String = "") {
+        showAddMethodDialog = false
+        onOpenBrowserSignIn(email)
     }
 
     Scaffold(
@@ -332,6 +340,51 @@ fun AccountsScreen(
                 }
             }
         }
+    }
+
+    if (showAddMethodDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddMethodDialog = false },
+            icon = { Icon(Icons.Rounded.PersonAdd, contentDescription = null) },
+            title = { Text(stringResource(R.string.choose_sign_in_method_title), fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.choose_sign_in_method_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = { startBrowserSignIn(prefillEmail) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("signin_method_browser_button"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.sign_in_method_browser))
+                    }
+                    OutlinedButton(
+                        onClick = { startDirectSignIn(prefillEmail) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("signin_method_direct_button"),
+                    ) {
+                        Icon(Icons.Rounded.Password, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.sign_in_method_api))
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showAddMethodDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 
     if (showSignInDialog) {

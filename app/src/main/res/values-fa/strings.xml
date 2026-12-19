@@ -274,12 +274,25 @@
     <string name="proxy_password">رمز عبور پروکسی</string>
     <string name="proxy_login_hint">در صورت خالی بودن، بدون نیاز به ورود است.</string>
     <string name="login_both_or_none">هر دو را پر کنید یا هر دو را خالی بگذارید.</string>
+    <string name="choose_sign_in_method_title">ورود به حساب فایرفاکس</string>
+    <string name="choose_sign_in_method_body">ورود از طریق مرورگر (پیشنهادی برای جلوگیری از خطای ۴۰۶) یا ورود مستقیم با ایمیل و رمز عبور داخل برنامه را انتخاب کنید.</string>
+    <string name="connection_protocol">پروتکل اتصال</string>
     <string name="transport">پروتکل انتقال</string>
-    <string name="transport_h3">خودکار (HTTP/2 سپس HTTP/1.1)</string>
-    <string name="transport_h2">HTTP/2 (مالتی‌پلکس سریع)</string>
-    <string name="transport_h1">HTTP/1.1 (تونل مستقل TLS)</string>
+    <string name="transport_h3">خودکار (HTTP/2 Mux سپس HTTP/1.1 · پورت ۲۴۹۹)</string>
+    <string name="transport_h3_443">خودکار (HTTP/2 Mux سپس HTTP/1.1 · پورت ۴۴۳)</string>
+    <string name="transport_race">مسابقه سریع‌ترین پورت (۲۴۹۹ و ۴۴۳)</string>
+    <string name="transport_h2">HTTP/2 مالتی‌پلکس (پورت ۲۴۹۹)</string>
+    <string name="transport_h2_443">HTTP/2 مالتی‌پلکس (پورت ۴۴۳)</string>
+    <string name="transport_h2_dedicated">HTTP/2 تونل مستقل (پورت ۲۴۹۹)</string>
+    <string name="transport_h2_dedicated_443">HTTP/2 تونل مستقل (پورت ۴۴۳)</string>
+    <string name="transport_h1">HTTP/1.1 CONNECT (پورت ۲۴۹۹)</string>
+    <string name="transport_h1_443">HTTP/1.1 CONNECT (پورت ۴۴۳)</string>
     <string name="mux_enabled">مالتی‌پلکس (Mux)</string>
-    <string name="mux_enabled_hint">به اشتراک‌گذاری جریان‌ها روی حداکثر ۴ اتصال HTTP/2. در صورت افت سرعت یا پکت‌لاس، خاموش کنید تا هر اتصال تونل TLS مستقل بگیرد.</string>
+    <string name="mux_enabled_hint">به اشتراک‌گذاری جریان‌ها روی حداکثر ۴ اتصال HTTP/2. در صورت افت سرعت یا پکت‌لاس، خاموش کنید تا هر جریان تونل TLS مستقل بگیرد.</string>
+    <string name="tls_version">نسخه TLS</string>
+    <string name="tls_version_auto">خودکار (TLS 1.3 / 1.2)</string>
+    <string name="tls_version_13">فقط TLS 1.3</string>
+    <string name="tls_version_12">فقط TLS 1.2</string>
     <string name="ip_version">نسخه IP</string>
     <string name="ip_version_auto">خودکار (IPv4 سپس IPv6)</string>
     <string name="ip_version_dual">هر دو هم‌زمان (Dual-Stack)</string>
@@ -461,8 +474,12 @@
     <string name="tls_fragment_sni">نام سرور (SNI)</string>
     <string name="tls_fragment_first_byte_hint">جداکردن بایت اول هدر TLS برای عبور از فیلترینگ</string>
     <string name="tls_fragment_sni_hint">تقسیم بسته SNI بین چندین بسته TCP</string>
+    <string name="tls_fragment_sni_delay">نام سرور + تاخیر (SNI)</string>
+    <string name="tls_fragment_sni_delay_hint">تقسیم ClientHello با مکث ۶ میلی‌ثانیه‌ای برای عبور قوی‌تر از فیلترینگ</string>
     <string name="tls_fragment_record">رکورد TLS</string>
     <string name="tls_fragment_record_hint">تقسیم SNI بین دو رکورد TLS مجزا</string>
+    <string name="tls_fragment_random_multi">چندتکه تصادفی</string>
+    <string name="tls_fragment_random_multi_hint">تقسیم ClientHello به ۳ تا ۵ تکه تصادفی با مکث کوتاه برای مقاومت بیشتر در برابر DPI</string>
     <string name="tls_fragment_off_hint">اتصال عادی TLS</string>
 
     <!-- Upstream Proxy -->

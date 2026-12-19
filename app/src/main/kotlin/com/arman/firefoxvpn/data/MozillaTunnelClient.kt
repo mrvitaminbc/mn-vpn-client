@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.random.Random
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -97,6 +98,7 @@ object MozillaTunnelClient {
         val jwtHash: Int,
         val upstream: String,
         val tlsFragment: String,
+        val tlsVersion: String,
     )
 
     private const val MAX_H2_POOL_SIZE = 4
@@ -191,23 +193,34 @@ object MozillaTunnelClient {
         countryCode: String,
         accountEndpoint: String = "",
         probeHost: String = "",
+        preferPort443: Boolean = false,
     ): List<ProxyEndpoint> {
         val cc = countryCode.trim().lowercase(Locale.US)
         val out = LinkedHashSet<ProxyEndpoint>()
 
-        preferredEndpointCache[cc]?.let { out.add(it) }
+        val primaryPort = if (preferPort443) 443 else MozillaFpnClient.DEFAULT_PROXY_PORT
+        val secondaryPort = if (preferPort443) MozillaFpnClient.DEFAULT_PROXY_PORT else 443
+
+        preferredEndpointCache["$cc:$primaryPort"]?.let { out.add(it) }
+        if (preferPort443) {
+            parseEndpoint(probeHost)?.let { out.add(ProxyEndpoint(it.host, 443)) }
+            parseEndpoint(accountEndpoint)?.let { out.add(ProxyEndpoint(it.host, 443)) }
+            if (cc.length == 2) out.add(ProxyEndpoint("$cc.m1.fastly-masque.net", 443))
+            out.add(ProxyEndpoint(MozillaFpnClient.DEFAULT_PROXY_HOST, 443))
+            out.add(ProxyEndpoint("proxy.m1.fastly-masque.net", 443))
+        }
         parseEndpoint(probeHost)?.let { out.add(it) }
         parseEndpoint(accountEndpoint)?.let { out.add(it) }
 
         if (cc.length == 2) {
-            out.add(ProxyEndpoint("$cc.m1.fastly-masque.net", MozillaFpnClient.DEFAULT_PROXY_PORT))
+            out.add(ProxyEndpoint("$cc.m1.fastly-masque.net", primaryPort))
         }
-        out.add(ProxyEndpoint(MozillaFpnClient.DEFAULT_PROXY_HOST, MozillaFpnClient.DEFAULT_PROXY_PORT))
-        out.add(ProxyEndpoint("proxy.m1.fastly-masque.net", MozillaFpnClient.DEFAULT_PROXY_PORT))
+        out.add(ProxyEndpoint(MozillaFpnClient.DEFAULT_PROXY_HOST, primaryPort))
+        out.add(ProxyEndpoint("proxy.m1.fastly-masque.net", primaryPort))
         if (cc.length == 2) {
-            out.add(ProxyEndpoint("$cc.m1.fastly-masque.net", 443))
+            out.add(ProxyEndpoint("$cc.m1.fastly-masque.net", secondaryPort))
         }
-        out.add(ProxyEndpoint(MozillaFpnClient.DEFAULT_PROXY_HOST, 443))
+        out.add(ProxyEndpoint(MozillaFpnClient.DEFAULT_PROXY_HOST, secondaryPort))
         return out.toList()
     }
 
@@ -274,14 +287,41 @@ object MozillaTunnelClient {
             throw IOException("Missing Mozilla ProxyPass token. Sign in again or refresh account.")
         }
 
-        val candidates = resolveProxyEndpoints(countryCode, accountEndpoint, probeHost)
-        val ccKey = countryCode.trim().lowercase(Locale.US)
+        val transport = settings.networkTransport
+        val isRace = transport == "race"
+        val preferPort443 = transport in setOf("h3_443", "h2_443", "h2_dedicated_443", "h1_443")
+        val primaryPort = if (preferPort443) 443 else MozillaFpnClient.DEFAULT_PROXY_PORT
+        val baseCandidates = resolveProxyEndpoints(countryCode, accountEndpoint, probeHost, preferPort443 = preferPort443)
+        val ccKey = if (isRace) {
+            "${countryCode.trim().lowercase(Locale.US)}:race"
+        } else {
+            "${countryCode.trim().lowercase(Locale.US)}:$primaryPort"
+        }
+        val candidates = if (isRace && settings.networkUpstreamProxy.isBlank()) {
+            val cached = preferredEndpointCache[ccKey]
+            if (cached != null) {
+                (listOf(cached) + baseCandidates).distinct()
+            } else {
+                val winner = raceFastestEndpoint(baseCandidates, settings, protectSocket)
+                if (winner != null) {
+                    preferredEndpointCache[ccKey] = winner
+                    logRateLimited(onLog, "DEBUG", "Race winner: ${winner.label}")
+                    (listOf(winner) + baseCandidates).distinct()
+                } else {
+                    baseCandidates
+                }
+            }
+        } else {
+            baseCandidates
+        }
         var lastError: Throwable? = null
         val errors = mutableListOf<String>()
 
-        val useH2 = settings.networkMuxEnabled && settings.networkTransport != "h1"
+        val isH1Only = transport == "h1" || transport == "h1_443"
+        val forceDedicatedH2 = transport in setOf("h2_dedicated", "h2_dedicated_443") || (!settings.networkMuxEnabled && !isH1Only)
+        val useH2 = !isH1Only && (forceDedicatedH2 || settings.networkMuxEnabled)
         for (endpoint in candidates) {
-            // Try HTTP/2 multiplexing first when Mux is enabled and user did not force h1
+            // Try HTTP/2 when enabled (dedicated 1-stream TLS socket or pooled multi-stream mux)
             if (useH2) {
                 try {
                     val h2Conn = openHttp2MultiplexStream(
@@ -290,6 +330,7 @@ object MozillaTunnelClient {
                         targetPort = targetPort,
                         proxyPassJwt = proxyPassJwt,
                         settings = settings,
+                        dedicated = forceDedicatedH2,
                         protectSocket = protectSocket,
                         onAuthError = onAuthError,
                         onLog = onLog,
@@ -328,8 +369,55 @@ object MozillaTunnelClient {
             }
         }
 
+        if (isRace) {
+            preferredEndpointCache.remove(ccKey)
+        }
         val summary = if (errors.isNotEmpty()) errors.take(2).joinToString(" | ") else lastError?.message ?: "Unreachable"
         throw IOException("All Mozilla edge endpoints failed ($summary)", lastError)
+    }
+
+    private fun raceFastestEndpoint(
+        candidates: List<ProxyEndpoint>,
+        settings: CoreSettings,
+        protectSocket: (Socket) -> Boolean,
+    ): ProxyEndpoint? {
+        val host = candidates.firstOrNull()?.host ?: return null
+        val raceTargets = listOf(
+            ProxyEndpoint(host, MozillaFpnClient.DEFAULT_PROXY_PORT),
+            ProxyEndpoint(host, 443),
+        )
+        val result = CompletableFuture<ProxyEndpoint?>()
+        val winnerClaimed = AtomicBoolean(false)
+        val remaining = AtomicInteger(raceTargets.size)
+        for (target in raceTargets) {
+            Thread {
+                var sock: Socket? = null
+                try {
+                    sock = openProtectedTcp(
+                        host = target.host,
+                        port = target.port,
+                        settings = settings,
+                        protectSocket = protectSocket,
+                        timeoutMs = 5_000,
+                    )
+                    if (winnerClaimed.compareAndSet(false, true)) {
+                        result.complete(target)
+                    }
+                } catch (_: Throwable) {
+                    // Loser or unreachable port
+                } finally {
+                    runCatching { sock?.close() }
+                    if (remaining.decrementAndGet() == 0 && !result.isDone) {
+                        result.complete(null)
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                name = "fx-race-${target.port}"
+                start()
+            }
+        }
+        return runCatching { result.get(5_500L, TimeUnit.MILLISECONDS) }.getOrNull()
     }
 
     private class AuthRejectedException(val httpStatus: Int, message: String) : IOException(message)
@@ -350,16 +438,50 @@ object MozillaTunnelClient {
         targetPort: Int,
         proxyPassJwt: String,
         settings: CoreSettings,
+        dedicated: Boolean = false,
         protectSocket: (Socket) -> Boolean,
         onAuthError: ((Int) -> Unit)?,
         onLog: ((String, String) -> Unit)?,
     ): TunnelConnection? {
+        if (dedicated) {
+            val ssl = connectTlsToEdge(
+                endpoint = endpoint,
+                alpnProtocols = listOf("h2", "http/1.1"),
+                settings = settings,
+                protectSocket = protectSocket,
+            )
+            val negotiated = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ssl.applicationProtocol else ""
+            }.getOrDefault("")
+            if (negotiated != "h2") {
+                runCatching { ssl.close() }
+                return null
+            }
+            val session = H2MultiplexSession(
+                ssl = ssl,
+                endpoint = endpoint,
+                proxyPassJwt = proxyPassJwt,
+                dedicated = true,
+                onClosed = {},
+                onAuthError = onAuthError,
+                onLog = onLog,
+            )
+            session.start()
+            return try {
+                session.openConnectStream(targetHost, targetPort)
+            } catch (t: Throwable) {
+                session.shutdown()
+                throw t
+            }
+        }
+
         val key = SessionKey(
             proxyHost = endpoint.host,
             proxyPort = endpoint.port,
             jwtHash = proxyPassJwt.hashCode(),
             upstream = settings.networkUpstreamProxy.trim(),
             tlsFragment = settings.networkTlsFragment,
+            tlsVersion = settings.networkTlsVersion,
         )
 
         val list = h2Pool.computeIfAbsent(key) { CopyOnWriteArrayList() }
@@ -398,6 +520,7 @@ object MozillaTunnelClient {
                             ssl = ssl,
                             endpoint = endpoint,
                             proxyPassJwt = proxyPassJwt,
+                            dedicated = false,
                             onClosed = { dead -> list.remove(dead) },
                             onAuthError = onAuthError,
                             onLog = onLog,
@@ -461,7 +584,7 @@ object MozillaTunnelClient {
 
         if (code != 200) {
             runCatching { ssl.close() }
-            if (code == 401 || code == 403 || code == 407 || code == 429) {
+            if (code == 401 || code == 407 || code == 429) {
                 onAuthError?.invoke(code)
                 throw AuthRejectedException(code, "Mozilla edge ${endpoint.label} rejected auth ($statusLine)")
             }
@@ -521,6 +644,14 @@ object MozillaTunnelClient {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 params.applicationProtocols = alpnProtocols.toTypedArray()
             }
+            val requestedProtocol = when (settings.networkTlsVersion) {
+                "tls13" -> "TLSv1.3"
+                "tls12" -> "TLSv1.2"
+                else -> null
+            }
+            if (requestedProtocol != null && ssl.supportedProtocols.contains(requestedProtocol)) {
+                ssl.enabledProtocols = arrayOf(requestedProtocol)
+            }
             ssl.sslParameters = params
             ssl.soTimeout = 10_000
             ssl.startHandshake()
@@ -540,6 +671,7 @@ object MozillaTunnelClient {
      */
     private class H2StreamBuffer(
         private val onConsumed: (Int, Boolean) -> Unit,
+        private val onDropped: (Int) -> Unit,
     ) : InputStream() {
         private val lock = ReentrantLock()
         private val notEmpty = lock.newCondition()
@@ -551,12 +683,19 @@ object MozillaTunnelClient {
 
         fun push(data: ByteArray, off: Int, len: Int) {
             if (len <= 0) return
-            val copy = data.copyOfRange(off, off + len)
+            val chunk = if (off == 0 && len == data.size) data else data.copyOfRange(off, off + len)
+            var dropped = 0
             lock.withLock {
-                if (closed || eof) return
-                queue.addLast(copy)
-                bufferedBytes += copy.size
-                notEmpty.signalAll()
+                if (closed || eof) {
+                    dropped = chunk.size
+                } else {
+                    queue.addLast(chunk)
+                    bufferedBytes += chunk.size
+                    notEmpty.signalAll()
+                }
+            }
+            if (dropped > 0) {
+                onDropped(dropped)
             }
         }
 
@@ -568,13 +707,18 @@ object MozillaTunnelClient {
         }
 
         override fun close() {
-            lock.withLock {
+            val dropped = lock.withLock {
+                val d = bufferedBytes
                 closed = true
                 eof = true
                 queue.clear()
                 headOffset = 0
                 bufferedBytes = 0
                 notEmpty.signalAll()
+                d
+            }
+            if (dropped > 0) {
+                onDropped(dropped)
             }
         }
 
@@ -625,6 +769,7 @@ object MozillaTunnelClient {
         private val ssl: SSLSocket,
         private val endpoint: ProxyEndpoint,
         private val proxyPassJwt: String,
+        private val dedicated: Boolean = false,
         private val onClosed: (H2MultiplexSession) -> Unit,
         private val onAuthError: ((Int) -> Unit)?,
         private val onLog: ((String, String) -> Unit)?,
@@ -635,12 +780,18 @@ object MozillaTunnelClient {
         private val nextStreamId = AtomicInteger(1)
         private val alive = AtomicBoolean(true)
         private val out = ssl.outputStream
-        private val input = DataInputStream(BufferedInputStream(ssl.inputStream, 65536))
+        private val input = DataInputStream(BufferedInputStream(ssl.inputStream, 131072))
+        private val lastInboundAtMs = AtomicLong(System.currentTimeMillis())
+        private val awaitingPingAckSinceMs = AtomicLong(0L)
 
         @Volatile private var remoteMaxFrameSize = 16384
         @Volatile private var remoteInitialWindowSize = 65535L
         private var connSendWindow = 65535L
         private val pendingConnWindowUpdate = AtomicInteger(0)
+
+        private var pendingHeaderStreamId = -1
+        private var pendingHeaderFlags = 0
+        private var pendingHeaderBuf: ByteArrayOutputStream? = null
 
         private class StreamState(
             val streamId: Int,
@@ -648,12 +799,18 @@ object MozillaTunnelClient {
             val headersFuture: CompletableFuture<Int>,
             var sendWindow: Long,
             val closed: AtomicBoolean = AtomicBoolean(false),
+            val serverEnded: AtomicBoolean = AtomicBoolean(false),
             val pendingStreamWindowUpdate: AtomicInteger = AtomicInteger(0),
         )
 
         private val streams = ConcurrentHashMap<Int, StreamState>()
 
-        fun isHealthy(): Boolean = alive.get() && !ssl.isClosed && ssl.isConnected
+        fun isHealthy(): Boolean {
+            if (!alive.get() || ssl.isClosed || !ssl.isConnected) return false
+            val pingSentAt = awaitingPingAckSinceMs.get()
+            if (pingSentAt > 0L && System.currentTimeMillis() - pingSentAt > 12_000L) return false
+            return true
+        }
 
         fun activeStreamCount(): Int = streams.size
 
@@ -676,9 +833,11 @@ object MozillaTunnelClient {
                 isDaemon = true
                 start()
             }
-            Thread({ pingLoop() }, "fxvpn-h2-ping-${endpoint.host}").apply {
-                isDaemon = true
-                start()
+            if (!dedicated) {
+                Thread({ pingLoop() }, "fxvpn-h2-ping-${endpoint.host}").apply {
+                    isDaemon = true
+                    start()
+                }
             }
         }
 
@@ -696,9 +855,16 @@ object MozillaTunnelClient {
             val streamId = nextStreamId.getAndAdd(2)
             val future = CompletableFuture<Int>()
             lateinit var state: StreamState
-            val buffer = H2StreamBuffer { consumed, emptyAfter ->
-                onStreamBytesConsumed(state, consumed, emptyAfter)
-            }
+            val buffer = H2StreamBuffer(
+                onConsumed = { consumed, emptyAfter ->
+                    onStreamBytesConsumed(state, consumed, emptyAfter)
+                },
+                onDropped = { dropped ->
+                    // CRITICAL: always return unread dropped bytes to the connection-level window
+                    // so HTTP/2 never stalls at 0 window when streams are cancelled/closed early!
+                    creditConnWindow(dropped)
+                },
+            )
             val initSendWin = flowLock.withLock { remoteInitialWindowSize }
             state = StreamState(streamId, buffer, future, initSendWin)
             streams[streamId] = state
@@ -727,15 +893,17 @@ object MozillaTunnelClient {
                 future.get(10, TimeUnit.SECONDS)
             } catch (e: Exception) {
                 streams.remove(streamId)
-                sendRstStream(streamId, 0x8)
+                if (!state.serverEnded.get()) sendRstStream(streamId, 0x8)
                 buffer.close()
+                if (dedicated) shutdown()
                 throw IOException("HTTP/2 CONNECT timeout/failed for $authority via ${endpoint.label}", e)
             }
 
             if (status != 200) {
                 streams.remove(streamId)
                 buffer.close()
-                if (status == 401 || status == 403 || status == 407 || status == 429) {
+                if (dedicated) shutdown()
+                if (status == 401 || status == 407 || status == 429) {
                     onAuthError?.invoke(status)
                     throw AuthRejectedException(status, "Mozilla H2 edge ${endpoint.label} rejected auth (HTTP $status)")
                 }
@@ -794,14 +962,17 @@ object MozillaTunnelClient {
                 input = buffer,
                 output = streamOut,
                 direct = false,
-                isMultiplexed = true,
-                proxyLabel = "${endpoint.label} (h2)",
+                isMultiplexed = !dedicated,
+                proxyLabel = if (dedicated) "${endpoint.label} (h2-ded)" else "${endpoint.label} (h2)",
                 closeHook = {
                     if (state.closed.compareAndSet(false, true)) {
                         streams.remove(streamId)
-                        sendRstStream(streamId, 0x8)
+                        if (!dedicated && !state.serverEnded.get()) {
+                            sendRstStream(streamId, 0x8)
+                        }
                         buffer.close()
                         flowLock.withLock { flowAvailable.signalAll() }
+                        if (dedicated) shutdown()
                     }
                 },
             )
@@ -858,19 +1029,39 @@ object MozillaTunnelClient {
             }
         }
 
+        private fun creditConnWindow(bytes: Int) {
+            if (bytes <= 0 || !isHealthy()) return
+            val cTotal = pendingConnWindowUpdate.addAndGet(bytes)
+            if (cTotal >= H2_CONN_WINDOW_UPDATE_THRESHOLD) {
+                val inc = pendingConnWindowUpdate.getAndSet(0)
+                if (inc > 0) sendWindowUpdate(0, inc)
+            }
+        }
+
         private fun pingLoop() {
             val pingPayload = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
-            while (isHealthy()) {
+            while (alive.get()) {
                 try {
-                    Thread.sleep(25_000L)
-                    if (!isHealthy()) break
-                    synchronized(writeLock) {
-                        if (isHealthy()) {
-                            writeFrameLocked(type = 0x6, flags = 0x0, streamId = 0, payload = pingPayload)
-                            out.flush()
+                    Thread.sleep(15_000L)
+                    if (!alive.get()) break
+                    val now = System.currentTimeMillis()
+                    val pendingSince = awaitingPingAckSinceMs.get()
+                    if (pendingSince > 0L && now - pendingSince > 12_000L) {
+                        onLog?.invoke("WARN", "H2 PING timeout on ${endpoint.label}; recycling dead socket")
+                        shutdown()
+                        break
+                    }
+                    if (pendingSince == 0L && now - lastInboundAtMs.get() >= 12_000L) {
+                        awaitingPingAckSinceMs.set(now)
+                        synchronized(writeLock) {
+                            if (alive.get()) {
+                                writeFrameLocked(type = 0x6, flags = 0x0, streamId = 0, payload = pingPayload)
+                                out.flush()
+                            }
                         }
                     }
                 } catch (_: Throwable) {
+                    shutdown()
                     break
                 }
             }
@@ -887,6 +1078,7 @@ object MozillaTunnelClient {
                     val flags = input.readUnsignedByte()
                     val streamId = input.readInt() and 0x7FFFFFFF
                     val payload = if (length > 0) ByteArray(length).also { input.readFully(it) } else ByteArray(0)
+                    lastInboundAtMs.set(System.currentTimeMillis())
 
                     when (type) {
                         0x0 -> { // DATA
@@ -899,33 +1091,63 @@ object MozillaTunnelClient {
                                     offset = 1
                                     dataLen = (payload.size - 1 - padLen).coerceAtLeast(0)
                                 }
+                                val overhead = payload.size - dataLen
+                                if (overhead > 0) creditConnWindow(overhead)
                                 if (dataLen > 0) {
                                     st.buffer.push(payload, offset, dataLen)
                                 }
                                 if ((flags and 0x1) != 0) {
+                                    st.serverEnded.set(true)
                                     streams.remove(streamId)
                                     st.buffer.markEof()
                                 }
                             } else if (payload.isNotEmpty()) {
-                                // Still account connection window for discarded data on closed stream
-                                val total = pendingConnWindowUpdate.addAndGet(payload.size)
-                                if (total >= H2_CONN_WINDOW_UPDATE_THRESHOLD) {
-                                    val inc = pendingConnWindowUpdate.getAndSet(0)
-                                    if (inc > 0) sendWindowUpdate(0, inc)
-                                }
+                                creditConnWindow(payload.size)
                             }
                         }
                         0x1 -> { // HEADERS
                             val st = streams[streamId]
-                            if (st != null) {
-                                val status = parseHpackStatus(payload, flags)
-                                if (status < 0) {
-                                    onLog?.invoke("DEBUG", "Unrecognized H2 :status frame from ${endpoint.label}")
+                            if ((flags and 0x4) != 0) {
+                                if (st != null) {
+                                    val status = parseHpackStatus(payload, flags)
+                                    if (status < 0) {
+                                        onLog?.invoke("DEBUG", "Unrecognized H2 :status frame from ${endpoint.label}")
+                                    }
+                                    st.headersFuture.complete(status)
+                                    if ((flags and 0x1) != 0) {
+                                        st.serverEnded.set(true)
+                                        streams.remove(streamId)
+                                        st.buffer.markEof()
+                                    }
                                 }
-                                st.headersFuture.complete(status)
-                                if ((flags and 0x1) != 0) {
-                                    streams.remove(streamId)
-                                    st.buffer.markEof()
+                            } else {
+                                // Fragmented header block — accumulate until CONTINUATION with END_HEADERS
+                                pendingHeaderStreamId = streamId
+                                pendingHeaderFlags = flags
+                                pendingHeaderBuf = ByteArrayOutputStream(payload.size + 128).apply {
+                                    write(payload)
+                                }
+                            }
+                        }
+                        0x9 -> { // CONTINUATION
+                            val buf = pendingHeaderBuf
+                            if (buf != null && streamId == pendingHeaderStreamId) {
+                                buf.write(payload)
+                                if ((flags and 0x4) != 0) {
+                                    val full = buf.toByteArray()
+                                    val hFlags = pendingHeaderFlags
+                                    pendingHeaderBuf = null
+                                    pendingHeaderStreamId = -1
+                                    val st = streams[streamId]
+                                    if (st != null) {
+                                        val status = parseHpackStatus(full, hFlags)
+                                        st.headersFuture.complete(status)
+                                        if ((hFlags and 0x1) != 0) {
+                                            st.serverEnded.set(true)
+                                            streams.remove(streamId)
+                                            st.buffer.markEof()
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -977,6 +1199,8 @@ object MozillaTunnelClient {
                                         out.flush()
                                     }
                                 }
+                            } else {
+                                awaitingPingAckSinceMs.set(0L)
                             }
                         }
                         0x7 -> { // GOAWAY
@@ -1325,8 +1549,8 @@ object MozillaTunnelClient {
             try {
                 protectSocket(sock)
                 sock.tcpNoDelay = true
-                runCatching { sock.receiveBufferSize = 512 * 1024 }
-                runCatching { sock.sendBufferSize = 512 * 1024 }
+                runCatching { sock.receiveBufferSize = 1024 * 1024 }
+                runCatching { sock.sendBufferSize = 1024 * 1024 }
                 sock.connect(InetSocketAddress(addr, port), timeoutMs)
                 return sock
             } catch (t: Throwable) {
@@ -1414,17 +1638,46 @@ object MozillaTunnelClient {
             override fun getOutputStream(): OutputStream = object : FilterOutputStream(raw.getOutputStream()) {
                 override fun write(b: ByteArray, off: Int, len: Int) {
                     if (splitFirstClientHello.compareAndSet(true, false) && len > 40 && (b[off].toInt() and 0xFF) == 0x16) {
-                        val splitAt = when (mode) {
-                            "first_byte" -> 1
-                            "sni", "record", "auto" -> minOf(len / 3, 24).coerceAtLeast(1)
-                            else -> len
-                        }
-                        if (splitAt in 1 until len) {
-                            out.write(b, off, splitAt)
-                            out.flush()
-                            out.write(b, off + splitAt, len - splitAt)
-                            out.flush()
-                            return
+                        when (mode) {
+                            "random_multi" -> {
+                                var pos = off
+                                val end = off + len
+                                while (pos < end) {
+                                    val chunk = Random.nextInt(6, 29).coerceAtMost(end - pos)
+                                    out.write(b, pos, chunk)
+                                    out.flush()
+                                    pos += chunk
+                                    if (pos < end) {
+                                        runCatching { Thread.sleep(Random.nextLong(3L, 8L)) }
+                                    }
+                                }
+                                return
+                            }
+                            "sni_delay" -> {
+                                val splitAt = minOf(len / 3, 24).coerceAtLeast(1)
+                                if (splitAt in 1 until len) {
+                                    out.write(b, off, splitAt)
+                                    out.flush()
+                                    runCatching { Thread.sleep(6L) }
+                                    out.write(b, off + splitAt, len - splitAt)
+                                    out.flush()
+                                    return
+                                }
+                            }
+                            else -> {
+                                val splitAt = when (mode) {
+                                    "first_byte" -> 1
+                                    "sni", "record", "auto" -> minOf(len / 3, 24).coerceAtLeast(1)
+                                    else -> len
+                                }
+                                if (splitAt in 1 until len) {
+                                    out.write(b, off, splitAt)
+                                    out.flush()
+                                    out.write(b, off + splitAt, len - splitAt)
+                                    out.flush()
+                                    return
+                                }
+                            }
                         }
                     }
                     out.write(b, off, len)

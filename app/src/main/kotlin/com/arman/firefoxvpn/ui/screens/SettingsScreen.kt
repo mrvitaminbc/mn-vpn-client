@@ -106,7 +106,9 @@ fun SettingsScreen(
         "off" -> stringResource(R.string.tls_fragment_off)
         "first_byte" -> stringResource(R.string.tls_fragment_first_byte)
         "sni" -> stringResource(R.string.tls_fragment_sni)
+        "sni_delay" -> stringResource(R.string.tls_fragment_sni_delay)
         "record" -> stringResource(R.string.tls_fragment_record)
+        "random_multi" -> stringResource(R.string.tls_fragment_random_multi)
         else -> stringResource(R.string.tls_fragment_auto)
     }
     val relaySub = when {
@@ -121,6 +123,11 @@ fun SettingsScreen(
         appRouting.routingEnabled && appRouting.onlyChosen -> stringResource(R.string.mode_selected_apps)
         appRouting.routingEnabled && appRouting.bypass.isNotEmpty() -> stringResource(R.string.app_mode_exclude)
         else -> stringResource(R.string.mode_vpn)
+    }
+    val bypassSub = when {
+        !appRouting.routingEnabled -> stringResource(R.string.mode_all_apps_hint)
+        appRouting.onlyChosen -> stringResource(R.string.selected_apps_count_other, appRouting.only.size)
+        else -> stringResource(R.string.bypass_apps_count_other, appRouting.bypass.size)
     }
     val accountsSub = if (status.totalAccounts == 0) {
         stringResource(R.string.no_accounts)
@@ -168,7 +175,7 @@ fun SettingsScreen(
         ),
         SettingsSearchEntry(
             title = stringResource(R.string.bypass_apps),
-            subtitle = connModeSub,
+            subtitle = bypassSub,
             group = stringResource(R.string.group_network),
             icon = Icons.Rounded.Apps,
             target = SettingsSearchTarget.BypassApps,
@@ -383,6 +390,14 @@ fun SettingsScreen(
                         subtitle = connModeSub,
                         onClick = { onOpenSection(SettingsSection.CONNECTION) },
                         testTag = "settings_connection_row",
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
+                    SettingsRow(
+                        icon = Icons.Rounded.Apps,
+                        title = stringResource(R.string.bypass_apps),
+                        subtitle = bypassSub,
+                        onClick = onOpenBypassApps,
+                        testTag = "settings_per_app_row",
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.outlineVariant.copy(alpha = 0.35f))
                     SettingsRow(
