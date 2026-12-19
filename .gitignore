@@ -21,7 +21,9 @@
 /app/android/app/libs/
 
 # Portable data folders (config, account credentials, tokens, logs).
-data/
+/data/
+!app/src/main/kotlin/com/arman/firefoxvpn/data/
+!app/src/main/kotlin/com/arman/firefoxvpn/data/**
 user-data/
 h3-test-data/
 # scripts/h3-test.py writes its report next to itself.
